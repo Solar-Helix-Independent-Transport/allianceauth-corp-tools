@@ -16,6 +16,7 @@ from eve_sde.models import (
 # Django
 from django.contrib.auth.models import User
 from django.core.exceptions import ObjectDoesNotExist
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import F, Max, Min, Sum
 from django.utils import timezone
@@ -30,7 +31,7 @@ from allianceauth.eveonline.models import EveAllianceInfo, EveCorporationInfo
 from .. import app_settings, providers
 from ..constants.wallet import PVE_GLANCE_STATS
 from .assets import CharacterAsset
-from .audits import CharacterLocation, EveLocation, check_date
+from .audits import CharacterLocation, CorporationAudit, EveLocation, check_date
 from .clones import Clone, JumpClone
 from .interactions import CharacterTitle, CorporationHistory
 from .mining import CharacterMiningLedger
@@ -175,6 +176,114 @@ class UpdateSectionFilter(FilterBase):
             else:
                 output[u.id] = {
                     "message": "All Sections Loaded", "check": not logic}
+        return output
+
+
+class DirectorCorpAuditFilter(FilterBase):
+    """
+    Every corporation a user holds Director in must be active in Corp Audit:
+    a CorporationAudit row exists and every selected section updated within
+    max_age_hours. Director status is the last known CharacterRoles data.
+    """
+    class Meta:
+        verbose_name = "Smart Filter: Director's Corps Audited"
+        verbose_name_plural = verbose_name
+
+    sections = models.JSONField(
+        default=list,
+        help_text="Corp Audit sections that must ALL have updated within the window.")
+    max_age_hours = models.PositiveIntegerField(
+        default=24,
+        validators=[MinValueValidator(1)],
+        help_text="Maximum hours since a section's last successful update.")
+    pass_if_no_director = models.BooleanField(
+        default=True,
+        help_text="Pass users with no Director characters in scope.")
+    reversed_logic = models.BooleanField(
+        default=False,
+        help_text="If set all members with a corp that FAILS the check will pass the test.")
+
+    corps_filter = models.ManyToManyField(
+        EveCorporationInfo, related_name='audit_director_corp_filters', blank=True,
+        help_text="Only consider Directors of these corporations. Blank for all.")
+    alliances_filter = models.ManyToManyField(
+        EveAllianceInfo, related_name='audit_director_corp_filters', blank=True,
+        help_text="Only consider Directors in these alliances. Blank for all.")
+
+    def process_filter(self, user: User):
+        try:
+            return self.audit_filter([user])[user.id]["check"]
+        except Exception as e:
+            logger.error(e, exc_info=1)
+            return False
+
+    def process_field(self, users):
+        return self.audit_filter(users)
+
+    def _corp_failures(self, corp_ids):
+        """corp_id -> failure reason, or None when the corp passes."""
+        labels = {key: label for label, key,
+                  _ in app_settings.get_corp_update_attributes()}
+        time_ref = timezone.now() - datetime.timedelta(hours=self.max_age_hours)
+        audits = {
+            a.corporation.corporation_id: a
+            for a in CorporationAudit.objects.filter(
+                corporation__corporation_id__in=corp_ids
+            ).select_related("corporation")
+        }
+        failures = {}
+        for cid in corp_ids:
+            audit = audits.get(cid)
+            if audit is None:
+                failures[cid] = "No Audit"
+                continue
+            stale = []
+            for key in self.sections:
+                # A missing key always fails, whatever the window size.
+                updated = audit.get_update_time(key)
+                if updated is None or updated <= time_ref:
+                    stale.append(str(labels.get(key, key)))
+            failures[cid] = ", ".join(stale) or None
+        return failures
+
+    def audit_filter(self, users):
+        logic = self.reversed_logic
+
+        co = CharacterOwnership.objects.filter(
+            user__in=users,
+            character__characteraudit__characterroles__director=True,
+        )
+        corp_ids = list(self.corps_filter.values_list(
+            "corporation_id", flat=True))
+        if corp_ids:
+            co = co.filter(character__corporation_id__in=corp_ids)
+        alliance_ids = list(
+            self.alliances_filter.values_list("alliance_id", flat=True))
+        if alliance_ids:
+            co = co.filter(character__alliance_id__in=alliance_ids)
+
+        user_corps = defaultdict(dict)  # user_id -> {corp_id: corp_name}
+        for uid, cid, cname in co.values_list(
+                "user_id", "character__corporation_id", "character__corporation_name"):
+            user_corps[uid][cid] = cname
+
+        failures = self._corp_failures(
+            {cid for corps in user_corps.values() for cid in corps})
+
+        output = {}
+        for u in users:
+            corps = user_corps.get(u.id)
+            if not corps:
+                passed = self.pass_if_no_director
+                message = "No Director Corps"
+            else:
+                failing = sorted(
+                    (name, failures[cid]) for cid, name in corps.items() if failures[cid])
+                passed = not failing
+                message = ", ".join(
+                    f"{name} ({reason})" for name, reason in failing
+                ) or "All Director Corps Audited"
+            output[u.id] = {"message": message, "check": passed != logic}
         return output
 
 

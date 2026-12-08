@@ -118,6 +118,7 @@ def filters():
         models.LastLoginfilter,
         models.FullyLoadedFilter,
         models.UpdateSectionFilter,
+        models.DirectorCorpAuditFilter,
         models.Skillfilter,
         models.TimeInCorpFilter,
         models.CharacterAgeFilter,
