@@ -241,3 +241,32 @@ class TestDirectorCorpAuditFilter(TestCase):
         # AA Example App
         from corptools.auth_hooks import filters
         self.assertIn(ct_models.DirectorCorpAuditFilter, filters())
+
+    def test_admin_alliance_picker_avoids_autocomplete(self):
+        # AA core's alliance autocomplete is broken (searches "ticker"),
+        # so the alliance M2M must use a plain filter_horizontal picker.
+        # Django
+        from django.contrib import admin
+        from django.contrib.admin.widgets import (
+            AutocompleteSelectMultiple,
+            FilteredSelectMultiple,
+        )
+        from django.test import RequestFactory
+
+        # AA Example App
+        from corptools.admin import (
+            DirectorCorpAuditFilterAdmin,
+            rolesFilterAdmin,
+        )
+
+        request = RequestFactory().get("/")
+        request.user = User.objects.create_superuser("dir_admin", "", "pw")
+        for admin_cls, model in [
+            (DirectorCorpAuditFilterAdmin, ct_models.DirectorCorpAuditFilter),
+            (rolesFilterAdmin, ct_models.Rolefilter),
+        ]:
+            form = admin_cls(model, admin.site).get_form(request)()
+            alliances = form.fields["alliances_filter"].widget.widget
+            corps = form.fields["corps_filter"].widget.widget
+            self.assertIsInstance(alliances, FilteredSelectMultiple)
+            self.assertIsInstance(corps, AutocompleteSelectMultiple)
