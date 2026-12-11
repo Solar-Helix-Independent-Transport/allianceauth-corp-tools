@@ -31,3 +31,52 @@
 .matrix td {
   min-width: 5rem;
 }
+
+/* Slim scrollbars, so the matrix keeps its space. Their colours follow the
+   theme: dark ones for Darkly, light ones elsewhere. Chrome ignores the
+   ::-webkit-scrollbar rules once scrollbar-width/-color are set, so those
+   standard properties are only for browsers without the pseudo-elements. */
+@supports not selector(::-webkit-scrollbar) {
+  .matrix {
+    scrollbar-width: thin;
+    scrollbar-color: #b4bcc2 #ecf0f1;
+  }
+
+  :global(html[data-theme="darkly"]) .matrix {
+    scrollbar-color: #27272a #0c0d11;
+  }
+}
+
+.matrix::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.matrix::-webkit-scrollbar-track {
+  background: #ecf0f1;
+}
+
+.matrix::-webkit-scrollbar-thumb {
+  background: #b4bcc2;
+  border-radius: 2px;
+}
+
+.matrix::-webkit-scrollbar-thumb:hover {
+  background: #95a5a6;
+}
+
+:global(html[data-theme="darkly"]) .matrix::-webkit-scrollbar-track {
+  background: #0c0d11;
+}
+
+:global(html[data-theme="darkly"]) .matrix::-webkit-scrollbar-thumb {
+  background: #27272a;
+}
+
+:global(html[data-theme="darkly"]) .matrix::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
+}
+
+.matrix::-webkit-scrollbar-corner {
+  background: transparent;
+}
