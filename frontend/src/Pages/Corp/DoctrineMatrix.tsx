@@ -25,6 +25,11 @@ type Cell = components["schemas"]["DoctrineMatrixCell"];
 // failed by trained SP, then members without any skills for it.
 const statusOrder: Record<DoctrineStatus, number> = { passed: 2, alpha: 1, failed: 0 };
 
+// BaseTable falls back to a fresh `[]` on every render while there's no
+// data, which TanStack Table sees as new data each time and re-renders
+// forever. A shared empty list keeps the reference stable while loading.
+const NO_MEMBERS: Member[] = [];
+
 const cellResult = (cell?: Cell) =>
   cell
     ? doctrineResult(cell.skill_reqs as DoctrineSkillReqs, cell.skills as DoctrineSkillList)
@@ -117,7 +122,7 @@ const CorporationDoctrineMatrix = () => {
   ) : (
     <div className={styles.matrix}>
       <TableWrapper
-        data={data?.members}
+        data={data?.members ?? NO_MEMBERS}
         {...{ isFetching, columns }}
         initialState={{ pagination: { pageIndex: 0, pageSize: 60 } }}
       />
