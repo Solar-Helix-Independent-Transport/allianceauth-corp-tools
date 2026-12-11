@@ -119,7 +119,7 @@ const CorporationDoctrineMatrix = () => {
       <TableWrapper
         data={data?.members}
         {...{ isFetching, columns }}
-        initialState={{ pagination: { pageIndex: 0, pageSize: 50 } }}
+        initialState={{ pagination: { pageIndex: 0, pageSize: 60 } }}
       />
     </div>
   );
