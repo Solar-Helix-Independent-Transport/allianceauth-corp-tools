@@ -1,7 +1,19 @@
-/* Many doctrines make the table wider than the page: scroll it sideways and
-   keep the member column in view. */
+/* Many doctrines make the table wider than the page. The wrapper scrolls in
+   both directions instead: `contain: inline-size` keeps the table from
+   widening the page (its parent would otherwise grow to fit it), and the
+   height limit keeps the horizontal scrollbar on screen. The header rows and
+   the member column stay in view while scrolling. */
 .matrix {
-  overflow-x: auto;
+  contain: inline-size;
+  overflow: auto;
+  max-height: calc(100vh - 220px);
+}
+
+.matrix thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background-color: var(--bs-body-bg);
 }
 
 .matrix th:first-child,
