@@ -1,0 +1,21 @@
+/* Many doctrines make the table wider than the page: scroll it sideways and
+   keep the member column in view. */
+.matrix {
+  overflow-x: auto;
+}
+
+.matrix th:first-child,
+.matrix td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background-color: var(--bs-body-bg);
+}
+
+.matrix th {
+  white-space: nowrap;
+}
+
+.matrix td {
+  min-width: 5rem;
+}

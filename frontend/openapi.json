@@ -5538,6 +5538,52 @@
         ]
       }
     },
+    "/audit/api/corp/{corporation_id}/doctrines": {
+      "get": {
+        "operationId": "corptools_api_corporation_doctrines_get_corporation_doctrine_matrix",
+        "summary": "Get Corporation Doctrine Matrix",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "corporation_id",
+            "schema": {
+              "title": "Corporation Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorpDoctrineMatrix"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "tags": ["Corporation"],
+        "security": [
+          {
+            "SessionAuth": []
+          }
+        ]
+      }
+    },
     "/audit/api/extras/fit2skills/{fit_id}": {
       "get": {
         "operationId": "corptools_api_extras_fittings_get_fit_skills",
@@ -10997,6 +11043,123 @@
         "title": "GlanceMiningActivities",
         "type": "object"
       },
+      "CorpDoctrineMatrix": {
+        "properties": {
+          "corporation": {
+            "$ref": "#/components/schemas/Corporation"
+          },
+          "doctrines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Doctrines",
+            "type": "array"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/DoctrineMatrixMember"
+            },
+            "title": "Members",
+            "type": "array"
+          }
+        },
+        "required": ["corporation", "doctrines", "members"],
+        "title": "CorpDoctrineMatrix",
+        "type": "object"
+      },
+      "DoctrineMatrixCell": {
+        "properties": {
+          "character_id": {
+            "title": "Character Id",
+            "type": "integer"
+          },
+          "skill_reqs": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "$ref": "#/components/schemas/DoctrineMeta"
+                }
+              ]
+            },
+            "title": "Skill Reqs",
+            "type": "object"
+          },
+          "skills": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DoctrineMatrixSkill"
+            },
+            "title": "Skills",
+            "type": "object"
+          },
+          "queue": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Queue",
+            "type": "object"
+          }
+        },
+        "required": ["character_id", "skill_reqs", "skills", "queue"],
+        "title": "DoctrineMatrixCell",
+        "type": "object"
+      },
+      "DoctrineMatrixMember": {
+        "properties": {
+          "character": {
+            "$ref": "#/components/schemas/Character"
+          },
+          "characters": {
+            "items": {
+              "$ref": "#/components/schemas/Character"
+            },
+            "title": "Characters",
+            "type": "array"
+          },
+          "doctrines": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DoctrineMatrixCell"
+            },
+            "title": "Doctrines",
+            "type": "object"
+          }
+        },
+        "required": ["character", "characters", "doctrines"],
+        "title": "DoctrineMatrixMember",
+        "type": "object"
+      },
+      "DoctrineMatrixSkill": {
+        "properties": {
+          "active_level": {
+            "title": "Active Level",
+            "type": "integer"
+          },
+          "trained_level": {
+            "title": "Trained Level",
+            "type": "integer"
+          }
+        },
+        "required": ["active_level", "trained_level"],
+        "title": "DoctrineMatrixSkill",
+        "type": "object"
+      },
+      "DoctrineMeta": {
+        "properties": {
+          "total_sp": {
+            "title": "Total Sp",
+            "type": "integer"
+          },
+          "trained_sp": {
+            "title": "Trained Sp",
+            "type": "integer"
+          }
+        },
+        "required": ["total_sp", "trained_sp"],
+        "title": "DoctrineMeta",
+        "type": "object"
+      },
       "CharacterSkillCheck": {
         "properties": {
           "character_id": {
@@ -11041,21 +11204,6 @@
         },
         "required": ["character_id", "omega", "skills", "queue", "doctrines"],
         "title": "CharacterSkillCheck",
-        "type": "object"
-      },
-      "DoctrineMeta": {
-        "properties": {
-          "total_sp": {
-            "title": "Total Sp",
-            "type": "integer"
-          },
-          "trained_sp": {
-            "title": "Trained Sp",
-            "type": "integer"
-          }
-        },
-        "required": ["total_sp", "trained_sp"],
-        "title": "DoctrineMeta",
         "type": "object"
       },
       "FitCheck": {
