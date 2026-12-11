@@ -86,7 +86,10 @@ class DoctrineMatrixApiEndpoints:
         )
         def get_corporation_doctrine_matrix(request, corporation_id: int):
             if not corporation_id:
-                corporation_id = request.user.profile.main_character.corporation_id
+                main = request.user.profile.main_character
+                if not main:
+                    return 403, _("Permission Denied")
+                corporation_id = main.corporation_id
 
             corp = models.CorporationAudit.objects.visible_to(
                 request.user
@@ -127,8 +130,13 @@ class DoctrineMatrixApiEndpoints:
             members = []
             for user_id, chars in accounts.items():
                 account = (skill_data.get(user_id) or {}).get("data") or {}
+                # The row is named after the main - unless the caller can't
+                # see the main, then after a character they can see.
+                main = mains[user_id]
+                if main.character_id not in {c.character_id for c in chars}:
+                    main = min(chars, key=lambda c: c.character_name.lower())
                 members.append({
-                    "character": mains[user_id],
+                    "character": main,
                     "characters": chars,
                     "doctrines": _best_per_doctrine(
                         account,

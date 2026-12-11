@@ -121,6 +121,21 @@ class TestCorpDoctrineMatrix(CorptoolsTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["corporation"]["corporation_id"], 123)
 
+    def test_hidden_main_is_not_shown(self):
+        # user5's main is in corp1, an alt in corp2: with corp_hr in corp2
+        # only, the alt is visible but the main is not
+        alt = self.create_char(12, "character.name12", corp=self.corp2)
+        ct_models.CharacterAudit.objects.create(character=alt)
+        CharacterOwnership.objects.create(
+            user=self.user5, character=alt, owner_hash="matrix12")
+        self.user2.user_permissions.add(
+            self.global_corp_manager, self.view_corp_permission)
+        members = self._members(self._get(self.user2))
+        self.assertNotIn(11, members)
+        self.assertIn(12, members)
+        self.assertEqual(
+            [c["character_id"] for c in members[12]["characters"]], [12])
+
     # -- content -------------------------------------------------------
 
     def test_only_doctrines_shown_on_audit(self):
