@@ -112,6 +112,13 @@ class UserFilterBase(FilterBase):
     def evaluate(self, users) -> dict[int, FilterResult]:
         raise NotImplementedError("Subclasses must implement evaluate()")
 
+    def no_data_check(self) -> bool:
+        """
+        The check given to users with no data. Always False, as no data
+        always fails. LastLoginfilter is the one deliberate exception.
+        """
+        return False
+
     def audit_filter(self, users):
         users = list(users)
         if self.is_available():
@@ -121,13 +128,17 @@ class UserFilterBase(FilterBase):
             results = {}
             no_data_message = "Module Disabled"
 
-        output = {}
+        # A defaultdict, as the filters always returned: callers looking up
+        # a user who wasn't passed in get the no data result, not a KeyError.
+        no_data_check = self.no_data_check()
+        output = defaultdict(
+            lambda: {"message": no_data_message, "check": no_data_check})
         for u in users:
             result = results.get(u.id)
             if result is None or result.passed is None:
                 output[u.id] = {
                     "message": (result and result.message) or no_data_message,
-                    "check": False}
+                    "check": self.no_data_check()}
             else:
                 output[u.id] = {
                     "message": result.message,
@@ -443,7 +454,7 @@ class HighestSPFilter(_CharacterTotalFilter):
         return totals
 
 
-class TimeInCorpFilter(FilterBase):
+class TimeInCorpFilter(UserFilterBase):
     class Meta:
         verbose_name = "Smart Filter: Main's Time in Corp"
         verbose_name_plural = verbose_name
@@ -465,114 +476,57 @@ class TimeInCorpFilter(FilterBase):
         help_text="If set all members less than the days in corp will pass the test."
     )
 
-    def process_filter(self, user: User):
-        logic = self.reversed_logic
-        try:
-            main_character = user.profile.main_character.characteraudit
+    no_data_message = "No Corp History"
 
-            if self.corp:
-                histories = CorporationHistory.objects.filter(
-                    character=main_character,
-                    corporation_id=self.corp.corporation_id,
-                ).order_by('-start_date').first()
-            else:
-                histories = CorporationHistory.objects.filter(
-                    character=main_character
-                ).order_by('-start_date').first()
+    def evaluate(self, users):
+        """
+        The main's latest stint (highest record_id) in its current corp, or
+        in self.corp if set. Users without a main, without history, or whose
+        latest history doesn't match their current corp have no data.
+        """
+        main_ids = User.objects.filter(
+            id__in=[u.id for u in users]
+        ).values_list("profile__main_character", flat=True)
 
-                if main_character.character.corporation_id != histories.corporation_id:
-                    return False  # FAIL if history is no god from CCP.
-
-            days = timezone.now() - histories.start_date
-
-            if days.days >= self.days_in_corp:
-                return not logic
-            else:
-                return logic
-        except Exception as e:
-            # logger.error(e, exc_info=1)
-            return False
-
-    def audit_filter(self, users):
-        logic = self.reversed_logic
-        char_ids = users.values_list("profile__main_character", flat=True)
-
-        if self.corp:
-            base_histories = CorporationHistory.objects.filter(
-                character__character_id__in=char_ids,
-                corporation_id=self.corp.corporation_id,
-            )
-        else:
-            base_histories = CorporationHistory.objects.filter(
-                character__character_id__in=char_ids,
-            )
-
-        histories = base_histories.values(uid=F("character__character__character_ownership__user_id")).annotate(
-            max_id=Max("record_id"),
-        )
-        # pull the specific histories
         histories = CorporationHistory.objects.filter(
-            record_id__in=histories.values_list("max_id", flat=True)
+            character__character__in=main_ids)
+        if self.corp:
+            histories = histories.filter(
+                corporation_id=self.corp.corporation_id)
+        latest = histories.values(
+            uid=F("character__character__character_ownership__user_id")
+        ).annotate(max_id=Max("record_id"))
+
+        results = {}
+        for c in CorporationHistory.objects.filter(
+            record_id__in=latest.values_list("max_id", flat=True),
+            character__character__in=main_ids,
         ).values(
             ccid=F("character__character__corporation_id"),
             rcid=F("corporation_id"),
             uid=F("character__character__character_ownership__user_id"),
-            std=F("start_date")
-        )
-
-        chars = defaultdict(lambda: {})
-        for c in histories:
+            std=F("start_date"),
+        ):
             if not self.corp and c["ccid"] != c["rcid"]:
-                continue  # Skip if not main corp.
-
-            if c['std']:
-                days = timezone.now() - c['std']
-                days = days.days
+                continue  # History disagrees with the current corp.
+            if c["std"] is None:
+                continue
+            days = (timezone.now() - c["std"]).days
+            start = localize(c["std"].date())
+            if days >= self.days_in_corp:
+                msg = ngettext_lazy(
+                    singular=f'{days:d} day (Since: {start})',
+                    plural=f'{days:d} days (Since: {start})',
+                    number=days)
             else:
-                days = -1
-            chars[c['uid']] = {
-                "start_date": c["std"],
-                "days_in_corp": days
-            }
-
-        output = defaultdict(lambda: {"message": "", "check": False})
-
-        for c, char_corp_data in chars.items():
-            start_date_localized = localize(char_corp_data["start_date"].date(
-            )) if char_corp_data["start_date"] is not None else None
-            end_date_localized = None
-
-            if char_corp_data["days_in_corp"] >= self.days_in_corp:
-                check = not logic
-            else:
-                if start_date_localized:
-                    end_date_localized = localize(
-                        (
-                            char_corp_data["start_date"] +
-                            datetime.timedelta(days=self.days_in_corp)
-                        ).date()
-                    )
-
-                check = logic
-            if char_corp_data["days_in_corp"] < 0:
-                msg = "No Audit"
-                check = False
-            else:
-                msg = (
-                    ngettext_lazy(
-                        singular=f'{char_corp_data["days_in_corp"]:d} day (Since: {start_date_localized})',
-                        plural=f'{char_corp_data["days_in_corp"]:d} days (Since: {start_date_localized})',
-                        number=char_corp_data["days_in_corp"],
-                    )
-                    if not end_date_localized
-                    else ngettext_lazy(
-                        singular=f'{char_corp_data["days_in_corp"]:d} day (Until: {end_date_localized})',
-                        plural=f'{char_corp_data["days_in_corp"]:d} days (Until: {end_date_localized})',
-                        number=char_corp_data["days_in_corp"],
-                    )
-                )
-            output[c] = {"message": msg, "check": check}
-        return output
+                until = localize(
+                    (c["std"] + datetime.timedelta(days=self.days_in_corp)).date())
+                msg = ngettext_lazy(
+                    singular=f'{days:d} day (Until: {until})',
+                    plural=f'{days:d} days (Until: {until})',
+                    number=days)
+            results[c["uid"]] = FilterResult(days >= self.days_in_corp, msg)
+        return results
 
 
 class PVEIskFilter(_CharacterTotalFilter):
@@ -1157,7 +1111,12 @@ class Titlefilter(_CharacterRolesFilter):
         ).values_list("character__character_id", flat=True))
 
 
-class LastLoginfilter(FilterBase):
+class LastLoginfilter(ScopedFilterBase):
+    """
+    The most recent login of any in-scope character is within
+    days_since_login. Login data comes from corp member tracking, so users
+    in corps without a tracking token have no data.
+    """
     class Meta:
         verbose_name = "Smart Filter: Last Login Check"
         verbose_name_plural = verbose_name
@@ -1169,57 +1128,45 @@ class LastLoginfilter(FilterBase):
     no_data_pass = models.BooleanField(
         default=False,
         blank=True,
-        help_text="If there is no data (No Valid Corp Token) for a characters account then should this filter automatically pass.")
+        help_text="If there is no data (No Valid Corp Token) for a characters "
+                  "account then should this filter automatically pass. Not "
+                  "affected by reversed logic.")
 
     main_corp_only = models.BooleanField(
         default=False,
         blank=True,
         help_text="Only check characters in main's corporation.")
 
-    def process_filter(self, user: User):
-        try:
-            check = self.audit_filter([user])
+    def no_data_check(self):
+        # The one exception to "no data always fails": missing login data
+        # usually means the member's corp has no tracking token.
+        return self.no_data_pass
 
-            if check[user.id]['check']:
-                return True
-            else:
-                return False
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False
+    def evaluate_ownerships(self, users, ownerships):
+        valid_logins = timezone.now() - datetime.timedelta(
+            days=app_settings.CT_CHAR_MAX_INACTIVE_DAYS)
+        co = ownerships.filter(
+            character__characteraudit__update_timestamps__login__gte=valid_logins.isoformat(),
+            character__characteraudit__last_known_login__isnull=False,
+        )
+        if self.main_corp_only:
+            # A user without a main has no main corp, so nothing in scope.
+            co = co.filter(character__corporation_id=F(
+                "user__profile__main_character__corporation_id"))
 
-    def audit_filter(self, users):
-        valid_logins = timezone.now(
-        ) - datetime.timedelta(days=app_settings.CT_CHAR_MAX_INACTIVE_DAYS)
-        co = CharacterOwnership.objects.filter(user__in=users, character__characteraudit__update_timestamps__login__gte=valid_logins.isoformat()).select_related(
-            "character__characteraudit", "character", "user__profile__main_character")
+        last_login = {}  # user_id -> most recent login
+        for uid, login in co.values_list(
+                "user_id", "character__characteraudit__last_known_login"):
+            if uid not in last_login or login > last_login[uid]:
+                last_login[uid] = login
 
-        chars = {}
-        for c in co:
-            if self.main_corp_only:
-                if c.character.corporation_id != c.user.profile.main_character.corporation_id:
-                    continue  # Skip this character
-
-            if c.user_id not in chars:
-                chars[c.user_id] = []
-
-            if c.character.characteraudit.last_known_login:  # Login as Logoff in not always accurate
-                chars[c.user_id].append(
-                    # Login as Logoff in not always accurate
-                    c.character.characteraudit.last_known_login)
-
-        output = defaultdict(
-            lambda: {"message": "No Data", "check": self.no_data_pass})
-        for u in users:
-            c = chars.get(u.id, False)
-            if c is not False and len(c):
-                max_date = max(c)
-                string_date = max_date.strftime("%Y/%m/%d")
-                days_since = (timezone.now() - max_date).days
-                output[u.id] = {"message": f"{string_date} - {days_since} Days Ago",
-                                "check": False if days_since > self.days_since_login else True}
-                continue
-        return output
+        results = {}
+        for uid, login in last_login.items():
+            days_since = (timezone.now() - login).days
+            results[uid] = FilterResult(
+                days_since <= self.days_since_login,
+                f"{login.strftime('%Y/%m/%d')} - {days_since} Days Ago")
+        return results
 
 
 class _CloneLocationFilter(_CharacterMatchFilter):
@@ -1277,7 +1224,7 @@ class JumpCloneFilter(_CloneLocationFilter):
         EveLocation, blank=True, help_text="Limit filter to specific Structures")
 
 
-class CharacterAgeFilter(FilterBase):
+class CharacterAgeFilter(UserFilterBase):
     class Meta:
         verbose_name = "Smart Filter: Character Age Filter"
         verbose_name_plural = verbose_name
@@ -1289,77 +1236,34 @@ class CharacterAgeFilter(FilterBase):
         help_text="If set all user with age less than the min_max_age will pass the test."
     )
 
-    def process_filter(self, user: User):
-        logic = self.reversed_logic
-        try:
-            main_character = user.profile.main_character.characteraudit
-            histories = CorporationHistory.objects.filter(
-                character=main_character).order_by('start_date').first()
+    no_data_message = "No Audit"
 
-            days = timezone.now() - histories.start_date
-            if days.days >= self.min_age:
-                return not logic
-            else:
-                return logic
-        except Exception as e:
-            # logger.error(e, exc_info=1)
-            return False
-
-    def audit_filter(self, users):
-        logic = self.reversed_logic
-        co = users.annotate(
+    def evaluate(self, users):
+        """Age of the main from its earliest corp history start date."""
+        rows = User.objects.filter(
+            id__in=[u.id for u in users]
+        ).annotate(
             min_timestamp=Min(
-                'profile__main_character__characteraudit__corporationhistory__start_date'
-            )
-        ).values("id", "min_timestamp")
+                'profile__main_character__characteraudit__corporationhistory__start_date')
+        ).values_list("id", "min_timestamp")
 
-        chars = defaultdict(lambda: {})
-        for c in co:
-            if c['min_timestamp']:
-                days = timezone.now() - c['min_timestamp']
-                days = days.days
+        results = {}
+        for uid, started in rows:
+            if started is None:
+                continue  # No corp history: no data.
+            age = (timezone.now() - started).days
+            start = localize(started.date())
+            if age >= self.min_age:
+                msg = ngettext_lazy(
+                    singular=f'{age:d} day old (Since: {start})',
+                    plural=f'{age:d} days old (Since: {start})',
+                    number=age)
             else:
-                days = -1
-            chars[c['id']] = {
-                "start_date": c["min_timestamp"],
-                "age": days
-            }
-
-        output = defaultdict(lambda: {"message": "", "check": False})
-
-        for c, char_corp_data in chars.items():
-            start_date_localized = localize(char_corp_data["start_date"].date(
-            )) if char_corp_data["start_date"] is not None else None
-            end_date_localized = None
-
-            if char_corp_data["age"] >= self.min_age:
-                check = not logic
-            else:
-                if start_date_localized:
-                    end_date_localized = localize(
-                        (
-                            char_corp_data["start_date"] +
-                            datetime.timedelta(days=self.min_age)
-                        ).date()
-                    )
-
-                check = logic
-            if char_corp_data["age"] < 0:
-                msg = "No Audit"
-                check = False
-            else:
-                msg = (
-                    ngettext_lazy(
-                        singular=f'{char_corp_data["age"]:d} day old (Since: {start_date_localized})',
-                        plural=f'{char_corp_data["age"]:d} days old (Since: {start_date_localized})',
-                        number=char_corp_data["age"],
-                    )
-                    if not end_date_localized
-                    else ngettext_lazy(
-                        singular=f'{char_corp_data["age"]:d} day old (Until: {end_date_localized})',
-                        plural=f'{char_corp_data["age"]:d} days old (Until: {end_date_localized})',
-                        number=char_corp_data["age"],
-                    )
-                )
-            output[c] = {"message": msg, "check": check}
-        return output
+                until = localize(
+                    (started + datetime.timedelta(days=self.min_age)).date())
+                msg = ngettext_lazy(
+                    singular=f'{age:d} day old (Until: {until})',
+                    plural=f'{age:d} days old (Until: {until})',
+                    number=age)
+            results[uid] = FilterResult(age >= self.min_age, msg)
+        return results

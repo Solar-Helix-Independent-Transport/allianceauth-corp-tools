@@ -500,9 +500,10 @@ class titleFilterAdmin(ScopedFilterAdmin):
                     *ScopedFilterAdmin.scope_list_display]
 
 
-class LoginAdmin(admin.ModelAdmin):
+class LoginAdmin(ScopedFilterAdmin):
     list_display = ['__str__', 'days_since_login',
-                    'no_data_pass', 'main_corp_only']
+                    'no_data_pass', 'main_corp_only',
+                    *ScopedFilterAdmin.scope_list_display]
 
 
 class HomeStationFilterAdmin(ScopedFilterAdmin):
