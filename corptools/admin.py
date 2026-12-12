@@ -306,11 +306,13 @@ class assetFilterAdmin(ScopedFilterAdmin):
                            *ScopedFilterAdmin.autocomplete_fields]
 
 
-class CurrentShipFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
+class CurrentShipFilterAdmin(ScopedFilterAdmin):
     list_display = ['__str__', '_types', '_groups',
-                    '_systems', '_constellations', '_regions']
+                    '_systems', '_constellations', '_regions',
+                    *ScopedFilterAdmin.scope_list_display]
     autocomplete_fields = ["types", "groups",
-                           "systems", "constellations", "regions"]
+                           "systems", "constellations", "regions",
+                           *ScopedFilterAdmin.autocomplete_fields]
 
     def _list_2_html_w_tooltips(self, my_items: list, max_items: int) -> str:
         """converts list of strings into HTML with cutoff and tooltip"""
@@ -496,12 +498,14 @@ class LoginAdmin(admin.ModelAdmin):
                     'no_data_pass', 'main_corp_only']
 
 
-class HomeStationFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
-    autocomplete_fields = ["evelocation"]
+class HomeStationFilterAdmin(ScopedFilterAdmin):
+    autocomplete_fields = ["evelocation",
+                           *ScopedFilterAdmin.autocomplete_fields]
 
 
-class JumpCloneFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
-    autocomplete_fields = ["evelocation"]
+class JumpCloneFilterAdmin(ScopedFilterAdmin):
+    autocomplete_fields = ["evelocation",
+                           *ScopedFilterAdmin.autocomplete_fields]
 
 
 class UpdateSectionFilterForm(forms.ModelForm):

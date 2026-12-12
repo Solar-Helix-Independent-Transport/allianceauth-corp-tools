@@ -607,12 +607,61 @@ class PVEIskFilter(FilterBase):
         return output
 
 
-class AssetsFilter(ScopedFilterBase):
+class _CharacterMatchFilter(ScopedFilterBase):
+    """
+    Shared logic for "does any in-scope character have a matching row"
+    filters. Subclasses set data_section, the update_timestamps key showing
+    the data was pulled, and implement matches().
+
+    A user with a match passes. A user with no match fails if any in-scope
+    character has data_section pulled, and is otherwise no data (so always
+    fails, even reversed). The message lists "character: labels" per match.
+    """
+    data_section = ""
+
+    class Meta:
+        abstract = True
+
+    def matches(self, ownerships):
+        """
+        (user_id, character_name, label) per matching row for ownerships,
+        or None when the filter has nothing configured to look for.
+        """
+        raise NotImplementedError
+
+    def evaluate_ownerships(self, users, ownerships):
+        rows = self.matches(ownerships)
+        if rows is None:
+            return {}  # Nothing to look for: no data, so everyone fails.
+
+        found = defaultdict(lambda: defaultdict(list))
+        for uid, char_name, label in rows:
+            found[uid][char_name].append(label)
+
+        has_data = set(ownerships.filter(**{
+            "character__characteraudit__update_timestamps__has_key":
+                self.data_section,
+        }).values_list("user_id", flat=True))
+
+        results = {uid: FilterResult(False, "") for uid in has_data}
+        for uid, chars in found.items():
+            if getattr(self, "count_message_only", False):
+                message = sum(len(labels) for labels in chars.values())
+            else:
+                message = "<br>".join(
+                    f"{char}: {', '.join(sorted({str(x) for x in labels}))}"
+                    for char, labels in sorted(chars.items()))
+            results[uid] = FilterResult(True, message)
+        return results
+
+
+class AssetsFilter(_CharacterMatchFilter):
     class Meta:
         verbose_name = "Smart Filter: Assets in Locations"
         verbose_name_plural = verbose_name
 
     no_data_message = "No Asset Data"
+    data_section = "assets"
 
     count_message_only = models.BooleanField(default=False)
 
@@ -704,33 +753,14 @@ class AssetsFilter(ScopedFilterBase):
             assets = assets.filter(location_flag__in=self.location_flags)
         return assets
 
-    def evaluate_ownerships(self, users, ownerships):
+    def matches(self, ownerships):
         assets = self.asset_query(ownerships)
         if assets is None:
-            return {}  # Nothing to look for: no data, so everyone fails.
-
-        # user_id -> {character name: [asset type names, one per asset]}
-        found = defaultdict(lambda: defaultdict(list))
-        for uid, char_name, type_name in assets.values_list(
-                "character__character__character_ownership__user",
-                "character__character__character_name",
-                "type_name__name"):
-            found[uid][char_name].append(type_name)
-
-        has_data = set(ownerships.filter(
-            character__characteraudit__update_timestamps__has_key="assets"
-        ).values_list("user_id", flat=True))
-
-        results = {uid: FilterResult(False, "") for uid in has_data}
-        for uid, chars in found.items():
-            if self.count_message_only:
-                message = sum(len(items) for items in chars.values())
-            else:
-                message = "<br>".join(
-                    f"{char}: {', '.join(sorted(set(items)))}"
-                    for char, items in sorted(chars.items()))
-            results[uid] = FilterResult(True, message)
-        return results
+            return None
+        return assets.values_list(
+            "character__character__character_ownership__user",
+            "character__character__character_name",
+            "type_name__name")
 
 
 class MiningFilter(FilterBase):
@@ -879,10 +909,14 @@ class MiningFilter(FilterBase):
         return output
 
 
-class CurrentShipFilter(FilterBase):
+class CurrentShipFilter(_CharacterMatchFilter):
     class Meta:
         verbose_name = "Smart Filter: The Current Ship being Flown"
         verbose_name_plural = verbose_name
+
+    no_data_message = "No Location Data"
+    data_section = "location"
+
     count_message_only = models.BooleanField(default=False)
 
     types = models.ManyToManyField(
@@ -912,108 +946,49 @@ class CurrentShipFilter(FilterBase):
         help_text="Limit filter to specific regions"
     )
 
-    def filter_query(self, users):
-        character_list = CharacterOwnership.objects.filter(user__in=users)
+    def matches(self, ownerships):
         types = list(self.types.all())
         groups = list(self.groups.all())
         systems = list(self.systems.all())
         constellations = list(self.constellations.all())
         regions = list(self.regions.all())
 
-        character_count = CharacterLocation.objects.filter(
-            character__character__in=character_list.values_list('character'))
-        output = []
-
+        ship_query = models.Q()
         if types:
-            output.append(models.Q(current_ship__in=types))
-
+            ship_query |= models.Q(current_ship__in=types)
         if groups:
-            output.append(models.Q(current_ship__group__in=groups))
+            ship_query |= models.Q(current_ship__group__in=groups)
+        if not ship_query:
+            return None
 
-        if len(output) == 0:
-            return CharacterLocation.objects.none()
+        locations = CharacterLocation.objects.filter(
+            ship_query,
+            character__character__in=ownerships.values_list("character"))
 
-        query = output.pop()
-        for _q in output:
-            query |= _q
-        character_count = character_count.filter(query)
-
-        output = []
-
+        location_query = models.Q()
         if systems:
-            system_ids = [s.id for s in systems]
-            output.append(models.Q(current_location__system__in=systems))
-            output.append(
-                models.Q(current_location__location_id__in=system_ids))
+            location_query |= models.Q(current_location__system__in=systems)
+            location_query |= models.Q(
+                current_location__location_id__in=[s.id for s in systems])
         if constellations:
-            output.append(
-                models.Q(current_location__system__constellation__in=constellations))
-            output.append(models.Q(
+            location_query |= models.Q(
+                current_location__system__constellation__in=constellations)
+            location_query |= models.Q(
                 current_location__location_id__in=SolarSystem.objects.filter(
-                    constellation__in=constellations
-                ).values_list('id', flat=True)
-            ))
+                    constellation__in=constellations).values_list('id', flat=True))
         if regions:
-            output.append(
-                models.Q(current_location__system__constellation__region__in=regions))
-            output.append(models.Q(
+            location_query |= models.Q(
+                current_location__system__constellation__region__in=regions)
+            location_query |= models.Q(
                 current_location__location_id__in=SolarSystem.objects.filter(
-                    constellation__region__in=regions
-                ).values_list('id', flat=True)
-            ))
+                    constellation__region__in=regions).values_list('id', flat=True))
+        if location_query:
+            locations = locations.filter(location_query)
 
-        if len(output) > 0:
-            query = output.pop()
-            for _q in output:
-                query |= _q
-            character_count = character_count.filter(query)
-        return character_count
-
-    def process_filter(self, user: User):
-        try:
-            co = self.filter_query([user])
-            if co.count() > 0:
-                return True
-            else:
-                return False
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False
-
-    def audit_filter(self, users):
-        co = self.filter_query(
-            users
-        ).values(
+        return locations.values_list(
             "character__character__character_ownership__user",
             "character__character__character_name",
-            "current_ship_name"
-        )
-        chars = defaultdict(dict)
-        for c in co:
-            uid = c["character__character__character_ownership__user"]
-            char_name = c["character__character__character_name"]
-            ship_type = c['current_ship_name']
-            if char_name not in chars[uid]:
-                chars[uid][char_name] = []
-            chars[uid][char_name].append(ship_type)
-
-        output = defaultdict(lambda: {"message": "", "check": False})
-        for u in users:
-            if len(chars[u.id]) > 0:
-                ship_count = 0
-                out_message = []
-                for char, char_items in chars[u.id].items():
-                    ship_count += len(char_items)
-                    out_message.append(
-                        f"{char}: {', '.join(list(set(char_items)))}")
-                if self.count_message_only:
-                    output[u.id] = {"message": ship_count, "check": True}
-                else:
-                    output[u.id] = {"message": "<br>".join(
-                        out_message), "check": True}
-            else:
-                output[u.id] = {"message": "", "check": False}
-        return output
+            "current_ship_name")
 
 
 class Skillfilter(ScopedFilterBase):
@@ -1233,10 +1208,41 @@ class LastLoginfilter(FilterBase):
         return output
 
 
-class HomeStationFilter(FilterBase):
+class _CloneLocationFilter(_CharacterMatchFilter):
+    """Clone rows (death or jump) at any of the selected locations."""
+    no_data_message = "No Clone Data"
+    data_section = "clones"
+    clone_model = None
+
+    class Meta:
+        abstract = True
+
+    def matches(self, ownerships):
+        evelocation = list(self.evelocation.all())
+        if not evelocation:
+            return None
+        rows = list(self.clone_model.objects.filter(
+            models.Q(location_name__in=evelocation)
+            | models.Q(location_id__in=[el.location_id for el in evelocation]),
+            character__character__in=ownerships.values_list("character"),
+        ).values_list(
+            "character__character__character_ownership__user",
+            "character__character__character_name",
+            "location_id"))
+        # No FK from location_id to EveLocation, so look the names up once.
+        names = dict(EveLocation.objects.filter(
+            location_id__in={loc for _, _, loc in rows}
+        ).values_list("location_id", "location_name"))
+        return [(uid, char, names.get(loc, str(loc))) for uid, char, loc in rows]
+
+
+class HomeStationFilter(_CloneLocationFilter):
+    """Any in-scope character's death clone is at a selected location."""
     class Meta:
         verbose_name = "Smart Filter: Home Station (Death Clone)"
         verbose_name_plural = verbose_name
+
+    clone_model = Clone
 
     evelocation = models.ManyToManyField(
         EveLocation,
@@ -1244,144 +1250,17 @@ class HomeStationFilter(FilterBase):
         help_text="Limit filter to specific Structures",
     )
 
-    def filter_query(self, users):
-        character_list = CharacterOwnership.objects.filter(user__in=users)
-        evelocation = list(self.evelocation.all())
 
-        if not evelocation:
-            return Clone.objects.none()
-
-        character_count = Clone.objects.filter(
-            character__character__in=character_list.values_list('character'))
-
-        query = models.Q(location_name__in=evelocation) | models.Q(
-            location_id__in=[el.location_id for el in evelocation]
-        )
-        character_count = character_count.filter(query)
-        return character_count
-
-    def process_filter(self, user: User):
-        try:
-            co = self.filter_query([user])
-            if co.count() > 0:
-                return True
-            else:
-                return False
-        except Exception as e:
-            # logger.exception(e)
-            return False
-
-    def audit_filter(self, users):
-        co = list(
-            self.filter_query(users).values(
-                "character__character__character_ownership__user",
-                "character__character__character_name", "location_id"
-            )
-        )
-        location_ids = {c['location_id'] for c in co}
-        eve_locations = {
-            el.location_id: el.location_name
-            for el in EveLocation.objects.filter(location_id__in=location_ids)
-        }
-        chars = defaultdict(dict)
-        for c in co:
-            uid = c["character__character__character_ownership__user"]
-            char_name = c["character__character__character_name"]
-            # No FK between Clone.location_id and EveLocation, so we prefetch manually above
-            clone_location = eve_locations.get(
-                c['location_id'], str(c['location_id']))
-            if char_name not in chars[uid]:
-                chars[uid][char_name] = []
-            chars[uid][char_name].append(clone_location)
-
-        output = defaultdict(lambda: {"message": "", "check": False})
-        for u in users:
-            if len(chars[u.id]) > 0:
-                ship_count = 0
-                out_message = []
-                for char, char_items in chars[u.id].items():
-                    ship_count += len(char_items)
-                    out_message.append(
-                        f"{char}: {', '.join(list(set(char_items)))}")
-                    output[u.id] = {"message": "<br>".join(
-                        out_message), "check": True}
-            else:
-                output[u.id] = {"message": "", "check": False}
-        return output
-
-
-class JumpCloneFilter(FilterBase):
+class JumpCloneFilter(_CloneLocationFilter):
+    """Any in-scope character has a jump clone at a selected location."""
     class Meta:
         verbose_name = "Smart Filter: Jump Clone"
         verbose_name_plural = verbose_name
 
+    clone_model = JumpClone
+
     evelocation = models.ManyToManyField(
         EveLocation, blank=True, help_text="Limit filter to specific Structures")
-
-    def filter_query(self, users):
-        character_list = CharacterOwnership.objects.filter(user__in=users)
-        evelocation = list(self.evelocation.all())
-
-        if not evelocation:
-            return JumpClone.objects.none()
-
-        character_count = JumpClone.objects.filter(
-            character__character__in=character_list.values_list('character'))
-
-        query = models.Q(location_name__in=evelocation) | models.Q(
-            location_id__in=[el.location_id for el in evelocation]
-        )
-        character_count = character_count.filter(query)
-        return character_count
-
-    def process_filter(self, user: User):
-        try:
-            co = self.filter_query([user])
-            if co.count() > 0:
-                return True
-            else:
-                return False
-        except Exception as e:
-            logger.exception(e)
-            return False
-
-    def audit_filter(self, users):
-        co = list(
-            self.filter_query(users).values(
-                "character__character__character_ownership__user",
-                "character__character__character_name", "location_id"
-            )
-        )
-        location_ids = {c['location_id'] for c in co}
-        eve_locations = {
-            el.location_id: el.location_name
-            for el in EveLocation.objects.filter(location_id__in=location_ids)
-        }
-        chars = defaultdict(dict)
-        for c in co:
-            uid = c["character__character__character_ownership__user"]
-            char_name = c["character__character__character_name"]
-            # No FK between JumpClone.location_id and EveLocation, so we prefetch manually above
-            clone_location = eve_locations.get(
-                c['location_id'], str(c['location_id']))
-            if char_name not in chars[uid]:
-                chars[uid][char_name] = []
-            chars[uid][char_name].append(clone_location)
-
-        output = defaultdict(lambda: {"message": "", "check": False})
-        for u in users:
-            if len(chars[u.id]) > 0:
-                ship_count = 0
-                out_message = []
-                for char, char_items in chars[u.id].items():
-                    ship_count += len(char_items)
-                    out_message.append(
-                        f"{char}: {', '.join(list(set(char_items)))}")
-                    output[u.id] = {"message": "<br>".join(
-                        out_message), "check": True}
-            else:
-                output[u.id] = {"message": "", "check": False}
-        return output
 
 
 class CharacterAgeFilter(FilterBase):
