@@ -1518,7 +1518,7 @@ class TestSecGroupBotFilters(TestCase):
         _filter = ct_models.Rolefilter.objects.create(name="roles Test",
                                                       description="Something to tell user")
         _filter.has_director = True
-        _filter.main_only = True
+        _filter.character_scope = "main"
 
         users = []
         for user in ct_models.CharacterAudit.objects.all():
@@ -1591,7 +1591,7 @@ class TestSecGroupBotFilters(TestCase):
         _filter = ct_models.Rolefilter.objects.create(name="roles Test",
                                                       description="Something to tell user")
         _filter.has_personnel_manager = True
-        _filter.main_only = True
+        _filter.character_scope = "main"
 
         users = []
         for user in ct_models.CharacterAudit.objects.all():

@@ -1186,7 +1186,42 @@ class Skillfilter(FilterBase):
         return output
 
 
-class Rolefilter(FilterBase):
+class _CharacterRolesFilter(ScopedFilterBase):
+    """
+    Shared logic for role/title filters. A user is no data, and always
+    fails, unless at least one in-scope character has roles data. Users
+    with roles data but no match fail, which reversed_logic inverts.
+    """
+    no_data_message = "No Roles Data"
+
+    class Meta:
+        abstract = True
+
+    def matching_character_ids(self, ownerships):
+        """Character ids in ownerships that match, or None if unconfigured."""
+        raise NotImplementedError
+
+    def evaluate_ownerships(self, users, ownerships):
+        with_roles = ownerships.filter(
+            character__characteraudit__characterroles__isnull=False)
+        matching = self.matching_character_ids(with_roles)
+        if matching is None:
+            return {}
+
+        has_data = set()
+        names = defaultdict(list)  # user_id -> [matching character names]
+        for uid, char_id, name in with_roles.values_list(
+                "user_id", "character__character_id", "character__character_name"):
+            has_data.add(uid)
+            if char_id in matching:
+                names[uid].append(name)
+
+        return {uid: FilterResult(bool(names[uid]), ", ".join(names[uid]))
+                for uid in has_data}
+
+
+class Rolefilter(_CharacterRolesFilter):
+    """Any in-scope character holds any of the ticked corporate roles."""
     class Meta:
         verbose_name = "Smart Filter: Corporate Role checks"
         verbose_name_plural = verbose_name
@@ -1196,117 +1231,27 @@ class Rolefilter(FilterBase):
     has_station_manager = models.BooleanField(default=False)
     has_personnel_manager = models.BooleanField(default=False)
 
-    main_only = models.BooleanField(default=False)
+    ROLE_FLAGS = (
+        ("has_director", "director"),
+        ("has_accountant", "accountant"),
+        ("has_station_manager", "station_manager"),
+        ("has_personnel_manager", "personnel_manager"),
+    )
 
-    corps_filter = models.ManyToManyField(
-        EveCorporationInfo, related_name='audit_role_filters', blank=True)
-
-    alliances_filter = models.ManyToManyField(
-        EveAllianceInfo, related_name='audit_role_filters', blank=True)
-
-    def process_filter(self, user: User):
-        try:
-            characters = user.character_ownerships.all()
-            queries = []
-            if self.main_only:
-                characters = characters.filter(
-                    character__character_id=user.profile.main_character.character_id)
-            if self.corps_filter.all().count():
-                characters = characters.filter(
-                    character__corporation_id__in=self.corps_filter.all().values_list("corporation_id", flat=True))
-            if self.alliances_filter.all().count():
-                characters = characters.filter(
-                    character__alliance_id__in=self.alliances_filter.all().values_list("alliance_id", flat=True))
-            if self.has_director:
-                _q = models.Q(
-                    character__characteraudit__characterroles__director=True)
-                queries.append(_q)
-            if self.has_accountant:
-                _q = models.Q(
-                    character__characteraudit__characterroles__accountant=True)
-                queries.append(_q)
-            if self.has_station_manager:
-                _q = models.Q(
-                    character__characteraudit__characterroles__station_manager=True)
-                queries.append(_q)
-            if self.has_personnel_manager:
-                _q = models.Q(
-                    character__characteraudit__characterroles__personnel_manager=True)
-                queries.append(_q)
-            if not queries:
-                return False
-            query = queries.pop()
-            for q in queries:
-                query |= q
-            if characters.filter(query).exists():
-                return True
-            else:
-                return False
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False
-
-    def audit_filter(self, users):
-
-        co = CharacterOwnership.objects.filter(user__in=users)
-        queries = []
-        if self.main_only:
-            co = co.filter(character__character_id=models.F(
-                "user__profile__main_character__character_id"))
-        if self.corps_filter.all().count():
-            co = co.filter(
-                character__corporation_id__in=self.corps_filter.all().values_list("corporation_id", flat=True))
-        if self.alliances_filter.all().count():
-            co = co.filter(
-                character__alliance_id__in=self.alliances_filter.all().values_list("alliance_id", flat=True))
-        if self.has_director:
-            _q = models.Q(
-                character__characteraudit__characterroles__director=True)
-            queries.append(_q)
-        if self.has_accountant:
-            _q = models.Q(
-                character__characteraudit__characterroles__accountant=True)
-            queries.append(_q)
-        if self.has_station_manager:
-            _q = models.Q(
-                character__characteraudit__characterroles__station_manager=True)
-            queries.append(_q)
-        if self.has_personnel_manager:
-            _q = models.Q(
-                character__characteraudit__characterroles__personnel_manager=True)
-            queries.append(_q)
-
-        if queries:
-            query = queries.pop()
-            for q in queries:
-                query |= q
-            co = co.filter(query)
-        else:
-            co = co.none()
-
-        co = co.select_related('user', 'character')
-
-        chars = {}
-        for c in co:
-            if c.user.id not in chars:
-                chars[c.user.id] = []
-            chars[c.user.id].append(c.character.character_name)
-
-        output = defaultdict(lambda: {"message": "", "check": False})
-        for u in users:
-            c = chars.get(u.id, False)
-            if c is not False:
-                if len(c) > 0:
-                    output[u.id] = {"message": ", ".join(c), "check": True}
-                    continue
-                else:
-                    output[u.id] = {"message": "", "check": False}
-                    continue
-            output[u.id] = {"message": "", "check": False}
-        return output
+    def matching_character_ids(self, ownerships):
+        query = models.Q()
+        for flag, role in self.ROLE_FLAGS:
+            if getattr(self, flag):
+                query |= models.Q(
+                    **{f"character__characteraudit__characterroles__{role}": True})
+        if not query:
+            return None  # Nothing ticked: no data, so everyone fails.
+        return set(ownerships.filter(query).values_list(
+            "character__character_id", flat=True))
 
 
-class Titlefilter(FilterBase):
+class Titlefilter(_CharacterRolesFilter):
+    """Any in-scope character holds the selected corporate title."""
     class Meta:
         verbose_name = "Smart Filter: Corporate Title checks"
         verbose_name_plural = verbose_name
@@ -1314,42 +1259,10 @@ class Titlefilter(FilterBase):
     titles = models.ForeignKey(
         CharacterTitle, on_delete=models.CASCADE)
 
-    def process_filter(self, user: User):
-        try:
-            characters = user.character_ownerships.all()
-
-            if characters.filter(character__characteraudit__characterroles__titles__in=[self.titles]).exists():
-                return True
-            else:
-                return False
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False
-
-    def audit_filter(self, users):
-        co = CharacterOwnership.objects.filter(
-            user__in=users,
-            character__characteraudit__characterroles__titles__in=[self.titles]
-        ).select_related('user', 'character')
-
-        chars = {}
-        for c in co:
-            if c.user.id not in chars:
-                chars[c.user.id] = []
-            chars[c.user.id].append(c.character.character_name)
-
-        output = defaultdict(lambda: {"message": "", "check": False})
-        for u in users:
-            c = chars.get(u.id, False)
-            if c is not False:
-                if len(c) > 0:
-                    output[u.id] = {"message": ", ".join(c), "check": True}
-                    continue
-                else:
-                    output[u.id] = {"message": "", "check": False}
-                    continue
-            output[u.id] = {"message": "", "check": False}
-        return output
+    def matching_character_ids(self, ownerships):
+        return set(ownerships.filter(
+            character__characteraudit__characterroles__titles=self.titles
+        ).values_list("character__character_id", flat=True))
 
 
 class LastLoginfilter(FilterBase):

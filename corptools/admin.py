@@ -477,17 +477,15 @@ class CharacterAgeFilterAdmin(admin.ModelAdmin):
     list_display = ['__str__', 'min_age', "reversed_logic"]
 
 
-class rolesFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
-    autocomplete_fields = ["corps_filter"]
-    # AA core EveAllianceInfoAdmin searches a non-field "ticker", which
-    # breaks alliance autocomplete, so use a plain picker instead.
-    filter_horizontal = ["alliances_filter"]
+class rolesFilterAdmin(ScopedFilterAdmin):
     list_display = ['__str__', 'has_director', 'has_accountant',
-                    'has_station_manager', 'has_personnel_manager']
+                    'has_station_manager', 'has_personnel_manager',
+                    *ScopedFilterAdmin.scope_list_display]
 
 
-class titleFilterAdmin(admin.ModelAdmin):
-    list_display = ['__str__', 'titles']
+class titleFilterAdmin(ScopedFilterAdmin):
+    list_display = ['__str__', 'titles',
+                    *ScopedFilterAdmin.scope_list_display]
 
 
 class LoginAdmin(admin.ModelAdmin):
