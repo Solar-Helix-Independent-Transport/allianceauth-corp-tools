@@ -607,10 +607,13 @@ class PVEIskFilter(FilterBase):
         return output
 
 
-class AssetsFilter(FilterBase):
+class AssetsFilter(ScopedFilterBase):
     class Meta:
         verbose_name = "Smart Filter: Assets in Locations"
         verbose_name_plural = verbose_name
+
+    no_data_message = "No Asset Data"
+
     count_message_only = models.BooleanField(default=False)
 
     types = models.ManyToManyField(
@@ -653,21 +656,12 @@ class AssetsFilter(FilterBase):
 
     reversed_logic = models.BooleanField(
         default=False,
-        help_text="Negate the value of the filter, i.e. check for absence of assets"
+        help_text="Negate the value of the filter, i.e. check for absence of "
+                  "assets. Users with no asset data always fail."
     )
 
-    exclude_main_character = models.BooleanField(
-        default=False,
-        help_text="If set, each user's main character is ignored - only alts are checked."
-    )
-
-    def filter_query(self, users):
-        character_list = CharacterOwnership.objects.filter(user__in=users)
-        if self.exclude_main_character:
-            character_list = character_list.exclude(
-                character__character_id=models.F(
-                    "user__profile__main_character__character_id")
-            )
+    def asset_query(self, ownerships):
+        """Matching CharacterAssets for ownerships, or None if unconfigured."""
         types = list(self.types.all())
         groups = list(self.groups.all())
         categories = list(self.categories.all())
@@ -675,97 +669,68 @@ class AssetsFilter(FilterBase):
         constellations = list(self.constellations.all())
         regions = list(self.regions.all())
 
-        character_count = CharacterAsset.objects.filter(
-            character__character__in=character_list.values_list('character'))
-        output = []
-
+        type_query = models.Q()
         if types:
-            output.append(models.Q(type_name__in=types))
-
+            type_query |= models.Q(type_name__in=types)
         if groups:
-            output.append(models.Q(type_name__group__in=groups))
-
+            type_query |= models.Q(type_name__group__in=groups)
         if categories:
-            output.append(models.Q(type_name__group__category__in=categories))
+            type_query |= models.Q(type_name__group__category__in=categories)
+        if not type_query:
+            return None
 
-        if len(output) == 0:
-            return CharacterAsset.objects.none()
+        assets = CharacterAsset.objects.filter(
+            type_query,
+            character__character__in=ownerships.values_list("character"))
 
-        query = output.pop()
-        for _q in output:
-            query |= _q
-        character_count = character_count.filter(query)
-
-        output = []
-
+        location_query = models.Q()
         if systems:
-            system_ids = [s.id for s in systems]
-            output.append(models.Q(location_name__system__in=systems))
-            output.append(models.Q(location_id__in=system_ids))
+            location_query |= models.Q(location_name__system__in=systems)
+            location_query |= models.Q(location_id__in=[s.id for s in systems])
         if constellations:
-            output.append(
-                models.Q(location_name__system__constellation__in=constellations))
-            output.append(models.Q(location_id__in=SolarSystem.objects.filter(
-                constellation__in=constellations).values_list('id', flat=True)))
+            location_query |= models.Q(
+                location_name__system__constellation__in=constellations)
+            location_query |= models.Q(location_id__in=SolarSystem.objects.filter(
+                constellation__in=constellations).values_list('id', flat=True))
         if regions:
-            output.append(
-                models.Q(location_name__system__constellation__region__in=regions))
-            output.append(models.Q(location_id__in=SolarSystem.objects.filter(
-                constellation__region__in=regions).values_list('id', flat=True)))
-
-        if len(output) > 0:
-            query = output.pop()
-            for _q in output:
-                query |= _q
-            character_count = character_count.filter(query)
+            location_query |= models.Q(
+                location_name__system__constellation__region__in=regions)
+            location_query |= models.Q(location_id__in=SolarSystem.objects.filter(
+                constellation__region__in=regions).values_list('id', flat=True))
+        if location_query:
+            assets = assets.filter(location_query)
 
         if self.location_flags:
-            character_count = character_count.filter(
-                location_flag__in=self.location_flags)
+            assets = assets.filter(location_flag__in=self.location_flags)
+        return assets
 
-        return character_count
+    def evaluate_ownerships(self, users, ownerships):
+        assets = self.asset_query(ownerships)
+        if assets is None:
+            return {}  # Nothing to look for: no data, so everyone fails.
 
-    def process_filter(self, user: User):
-        try:
-            co = self.filter_query([user])
-            # XOR with self.reversed_logic
-            return (co.count() > 0) != self.reversed_logic
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False != self.reversed_logic
+        # user_id -> {character name: [asset type names, one per asset]}
+        found = defaultdict(lambda: defaultdict(list))
+        for uid, char_name, type_name in assets.values_list(
+                "character__character__character_ownership__user",
+                "character__character__character_name",
+                "type_name__name"):
+            found[uid][char_name].append(type_name)
 
-    def audit_filter(self, users):
-        co = self.filter_query(users).values("character__character__character_ownership__user",
-                                             "type_name__name", "character__character__character_name")
-        chars = defaultdict(dict)
-        for c in co:
-            uid = c["character__character__character_ownership__user"]
-            char_name = c["character__character__character_name"]
-            asset_type = c['type_name__name']
-            if char_name not in chars[uid]:
-                chars[uid][char_name] = []
-            chars[uid][char_name].append(asset_type)
+        has_data = set(ownerships.filter(
+            character__characteraudit__update_timestamps__has_key="assets"
+        ).values_list("user_id", flat=True))
 
-        output = defaultdict(
-            lambda: {"message": "", "check": False != self.reversed_logic})
-        for u in users:
-            if len(chars[u.id]) > 0:
-                dread_count = 0
-                out_message = []
-                for char, char_items in chars[u.id].items():
-                    dread_count += len(char_items)
-                    out_message.append(
-                        f"{char}: {', '.join(list(set(char_items)))}")
-                if self.count_message_only:
-                    output[u.id] = {"message": dread_count,
-                                    "check": True != self.reversed_logic}
-                else:
-                    output[u.id] = {"message": "<br>".join(
-                        out_message), "check": True != self.reversed_logic}
+        results = {uid: FilterResult(False, "") for uid in has_data}
+        for uid, chars in found.items():
+            if self.count_message_only:
+                message = sum(len(items) for items in chars.values())
             else:
-                output[u.id] = {"message": "",
-                                "check": False != self.reversed_logic}
-        return output
+                message = "<br>".join(
+                    f"{char}: {', '.join(sorted(set(items)))}"
+                    for char, items in sorted(chars.items()))
+            results[uid] = FilterResult(True, message)
+        return results
 
 
 class MiningFilter(FilterBase):
@@ -1051,7 +1016,12 @@ class CurrentShipFilter(FilterBase):
         return output
 
 
-class Skillfilter(FilterBase):
+class Skillfilter(ScopedFilterBase):
+    """
+    In-scope characters between them meet every required skill list, and
+    at least one character meets one of the single-required lists. Users
+    with no skill data for any in-scope character have no data.
+    """
     class Meta:
         verbose_name = "Smart Filter: Skill list checks"
         verbose_name_plural = verbose_name
@@ -1062,128 +1032,61 @@ class Skillfilter(FilterBase):
     single_req_skill_lists = models.ManyToManyField(
         SkillList, blank=True, related_name="single_req")
 
-    exclude_main_character = models.BooleanField(
-        default=False,
-        help_text="If set, each user's main character is ignored - only alts are checked."
-    )
-
-    def process_filter(self, user: User):
-        try:  # avatar 11567
-            # Evaluate each list once - they used to be re-queried by every
-            # .count() below, on every user checked.
-            skill_lists = list(self.required_skill_lists.all())
-            req_one = list(self.single_req_skill_lists.all())
-            if not skill_lists and not req_one:
-                return False
-            skills_list = providers.skills.get_and_cache_user(user.id)
-
-            skill_list_base = {}
-            for skl in skill_lists:
-                skill_list_base[skl.name] = {}
-                skill_list_base[skl.name]['pass'] = False
-
-            if req_one:
-                skill_list_single = {}
-                for skl in req_one:
-                    skill_list_single[skl.name] = {}
-                    skill_list_single[skl.name]['pass'] = False
-
-            skill_tables = skills_list.get("skills_list")
-
-            main_id = None
-            if self.exclude_main_character:
-                main_char = getattr(user.profile, "main_character", None)
-                main_id = main_char.character_id if main_char else None
-
-            for char in skill_tables:
-                if main_id and skill_tables[char].get("character_id") == main_id:
-                    continue
-                for d_name, d_list in skill_list_base.items():
-                    if len(skill_tables[char]["doctrines"][d_name]) == 1:
-                        skill_list_base[d_name]['pass'] = True
-            if req_one:
-                single_pass = False
-                for char in skill_tables:
-                    if main_id and skill_tables[char].get("character_id") == main_id:
-                        continue
-                    for d_name, d_list in skill_list_single.items():
-                        if len(skill_tables[char]["doctrines"][d_name]) == 1:
-                            single_pass = True
-                            break
-
-            result = True
-            for skill_list, skills_result in skill_list_base.items():
-                result = result and skills_result['pass']
-            if req_one:
-                return result and single_pass
-            else:
-                return result
-
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False
-
-    def audit_filter(self, users):
-        output = defaultdict(lambda: {"message": "No Data", "check": False})
-        accounts = providers.skills.get_and_cache_users(users)
-
+    def evaluate_ownerships(self, users, ownerships):
         skill_lists = list(self.required_skill_lists.all())
         req_one = list(self.single_req_skill_lists.all())
         if not skill_lists and not req_one:
-            return output
+            return {}  # Nothing to check: no data, so everyone fails.
 
-        main_ids = {}
-        if self.exclude_main_character:
-            main_ids = dict(
-                User.objects.filter(id__in=accounts.keys()).values_list(
-                    "id", "profile__main_character__character_id")
-            )
+        in_scope = defaultdict(set)  # user_id -> {character_id}
+        for uid, char_id in ownerships.values_list(
+                "user_id", "character__character_id"):
+            in_scope[uid].add(char_id)
 
-        for uid, u in accounts.items():
-            message = []
-            main_id = main_ids.get(uid)
+        # The cache is keyed on all of a user's characters, so ask for whole
+        # accounts and narrow to the scoped characters afterwards.
+        accounts = providers.skills.get_and_cache_users(
+            [u for u in users if u.id in in_scope])
 
-            skill_list_base = {skl.name: {'pass': False}
-                               for skl in skill_lists}
-            skill_list_single = {skl.name: {'pass': False} for skl in req_one}
-
+        results = {}
+        for uid, account in accounts.items():
             try:
-                skill_tables = u['data'].get("skills_list")
+                tables = {
+                    name: table
+                    for name, table in account["data"].get("skills_list").items()
+                    if table.get("character_id") in in_scope[uid]
+                }
+                if not tables:
+                    continue  # No skill data in scope.
 
-                for char in skill_tables:
-                    if main_id and skill_tables[char].get("character_id") == main_id:
-                        continue
-                    for d_name, d_list in skill_list_base.items():
-                        if len(skill_tables[char]["doctrines"][d_name]) == 1:
-                            skill_list_base[d_name]['pass'] = True
+                def passes(table, d_name):
+                    # Only "_meta" left means no required skill is missing.
+                    return len(table["doctrines"][d_name]) == 1
+
+                message = []
+                required_met = {skl.name: False for skl in skill_lists}
+                for char, table in tables.items():
+                    for d_name in required_met:
+                        if passes(table, d_name):
+                            required_met[d_name] = True
                             message.append(f"{char}: {d_name}")
 
                 single_pass = False
-                if req_one:
-                    for char in skill_tables:
-                        if main_id and skill_tables[char].get("character_id") == main_id:
-                            continue
-                        for d_name in skill_list_single:
-                            if len(skill_tables[char]["doctrines"][d_name]) == 1:
-                                single_pass = True
-                                message.append(f"{char}: {d_name}")
-                                break
+                for char, table in tables.items():
+                    for skl in req_one:
+                        if passes(table, skl.name):
+                            single_pass = True
+                            message.append(f"{char}: {skl.name}")
+                            break
 
-                result = True
-                for skill_list, skills_result in skill_list_base.items():
-                    result = result and skills_result['pass']
-                _msg = "<br>".join(message)
-                if self.count_message_only:
-                    _msg = len(message)
-                if req_one:
-                    output[uid] = {
-                        'check': result and single_pass, 'message': _msg}
-                else:
-                    output[uid] = {'check': result, 'message': _msg}
-            except KeyError:
-                pass
-
-        return output
+                passed = all(required_met.values()) and (
+                    single_pass or not req_one)
+                results[uid] = FilterResult(
+                    passed,
+                    len(message) if self.count_message_only else "<br>".join(message))
+            except (KeyError, AttributeError, TypeError):
+                continue  # Malformed or missing cache data: no data.
+        return results
 
 
 class _CharacterRolesFilter(ScopedFilterBase):

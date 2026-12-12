@@ -174,6 +174,9 @@ class TestSkillCheckQueryCounts(CorptoolsTestCase):
 
         with CaptureQueriesContext(connection) as ctx:
             self.assertTrue(skill_filter.process_filter(self.user1))
-        # the filter's 2 lists + the user's characters + the doctrines.
-        # Was 8: every .count() re-queried the lists, plus a User lookup.
-        self.assertEqual(len(ctx.captured_queries), 4)
+        # the filter's 2 lists + the user's characters + the doctrines, plus
+        # ScopedFilterBase's corp/alliance scope lists and scoped characters.
+        # These are per call, and secure groups' bulk run makes one call
+        # (audit_filter) for every user, so this isn't paid per user there.
+        # Was 8 before the lists were evaluated once, then 4.
+        self.assertEqual(len(ctx.captured_queries), 7)

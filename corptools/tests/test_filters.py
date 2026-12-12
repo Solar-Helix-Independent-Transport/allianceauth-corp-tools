@@ -888,7 +888,7 @@ class TestSecGroupBotFilters(TestCase):
         _filter = ct_models.AssetsFilter.objects.create(
             name="Assets Test",
             description="Something to tell user",
-            exclude_main_character=True,
+            character_scope="alts",
         )
         _filter.types.add(sde_models.ItemType.objects.get(id=10))
 
@@ -1419,7 +1419,7 @@ class TestSecGroupBotFilters(TestCase):
         _filter = ct_models.Skillfilter.objects.create(
             name="Skills Test",
             description="Something to tell user",
-            exclude_main_character=True,
+            character_scope="alts",
         )
         _filter.required_skill_lists.add(
             ct_models.SkillList.objects.get(name="Test Skills 1"))
@@ -1466,7 +1466,7 @@ class TestSecGroupBotFilters(TestCase):
         _filter = ct_models.Skillfilter.objects.create(
             name="Skills Test",
             description="Something to tell user",
-            exclude_main_character=True,
+            character_scope="alts",
         )
         _filter.required_skill_lists.add(
             ct_models.SkillList.objects.get(name="Test Skills 1"))

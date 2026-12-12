@@ -203,11 +203,11 @@ class AssetsFilterForm(forms.ModelForm):
         fields = "__all__"
 
 
-class assetFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
+class assetFilterAdmin(ScopedFilterAdmin):
     form = AssetsFilterForm
     list_display = ['__str__', '_types', '_groups', '_cats',
                     '_systems', '_constellations', '_regions', '_flags',
-                    'exclude_main_character']
+                    *ScopedFilterAdmin.scope_list_display]
 
     def _list_2_html_w_tooltips(self, my_items: list, max_items: int) -> str:
         """converts list of strings into HTML with cutoff and tooltip"""
@@ -302,7 +302,8 @@ class assetFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
         )
 
     autocomplete_fields = ["types", "groups",
-                           "categories", "systems", "constellations", "regions"]
+                           "categories", "systems", "constellations", "regions",
+                           *ScopedFilterAdmin.autocomplete_fields]
 
 
 class CurrentShipFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
@@ -415,11 +416,13 @@ class MiningFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
         return self._list_2_html_w_tooltips(my_regions, 10)
 
 
-class skillsFilterAdmin(admin.ModelAdmin):
+class skillsFilterAdmin(ScopedFilterAdmin):
     list_display = ['__str__', '_required_skill_lists',
-                    '_single_req_skill_lists', 'exclude_main_character']
+                    '_single_req_skill_lists',
+                    *ScopedFilterAdmin.scope_list_display]
     filter_horizontal = ["required_skill_lists",
-                         "single_req_skill_lists"]
+                         "single_req_skill_lists",
+                         *ScopedFilterAdmin.filter_horizontal]
 
     def _list_2_html_w_tooltips(self, my_items: list, max_items: int) -> str:
         """converts list of strings into HTML with cutoff and tooltip"""
