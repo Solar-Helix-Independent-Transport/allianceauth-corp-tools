@@ -2,6 +2,7 @@
 import datetime
 import logging
 from collections import defaultdict
+from dataclasses import dataclass
 
 # Third Party
 from eve_sde.models import (
@@ -54,6 +55,147 @@ class FilterBase(models.Model):
 
     def process_filter(self, user: User):
         raise NotImplementedError("Please Create a filter!")
+
+
+@dataclass(frozen=True)
+class FilterResult:
+    """One user's outcome. passed=None means there was no data to judge."""
+    passed: bool | None
+    message: str = ""
+
+
+class CharacterScope(models.TextChoices):
+    ALL = "all", "All characters"
+    MAIN = "main", "Main character only"
+    ALTS = "alts", "Alts only (exclude main)"
+
+
+class UserFilterBase(FilterBase):
+    """
+    Base for filters that judge users, with no character scoping.
+
+    Subclasses implement evaluate(users) and return {user_id: FilterResult}
+    using one bulk query, not a query per user. Anyone left out of the
+    result, or with passed=None, is "no data" and ALWAYS fails: check is
+    False whatever reversed_logic says. reversed_logic only inverts real
+    results. A filter where "nothing to check" should pass (eg a user with
+    no Directors) must return that as a real FilterResult, not as no data.
+
+    Set required_modules to the app_settings flags the data depends on, eg
+    ("CT_CHAR_CONTACTS_MODULE",). The filter is only registered with secure
+    groups when they're all on, and reports "Module Disabled" otherwise.
+
+    Use ScopedFilterBase instead when the filter looks across a user's
+    characters and admins should be able to narrow which ones.
+    """
+    no_data_message = "No Data"
+    required_modules: tuple[str, ...] = ()
+
+    reversed_logic = models.BooleanField(
+        default=False,
+        help_text="Invert the result. Users with no data always fail.")
+
+    class Meta:
+        abstract = True
+
+    @classmethod
+    def is_available(cls) -> bool:
+        return all(getattr(app_settings, flag, False)
+                   for flag in cls.required_modules)
+
+    def evaluate(self, users) -> dict[int, FilterResult]:
+        raise NotImplementedError("Subclasses must implement evaluate()")
+
+    def audit_filter(self, users):
+        users = list(users)
+        if self.is_available():
+            results = self.evaluate(users)
+            no_data_message = self.no_data_message
+        else:
+            results = {}
+            no_data_message = "Module Disabled"
+
+        output = {}
+        for u in users:
+            result = results.get(u.id)
+            if result is None or result.passed is None:
+                output[u.id] = {
+                    "message": (result and result.message) or no_data_message,
+                    "check": False}
+            else:
+                output[u.id] = {
+                    "message": result.message,
+                    "check": result.passed != self.reversed_logic}
+        return output
+
+    def process_field(self, users):
+        return self.audit_filter(users)
+
+    def process_filter(self, user: User):
+        try:
+            return self.audit_filter([user])[user.id]["check"]
+        except Exception as e:
+            logger.error(e, exc_info=1)
+            return False
+
+
+class ScopedFilterBase(UserFilterBase):
+    """
+    UserFilterBase plus character scoping: all characters, main only or
+    alts only, optionally narrowed to corporations and alliances.
+
+    Subclasses implement evaluate_ownerships(users, ownerships), where
+    ownerships is the scoped CharacterOwnership queryset.
+    """
+    character_scope = models.CharField(
+        max_length=4,
+        choices=CharacterScope.choices,
+        default=CharacterScope.ALL,
+        help_text="Which of the user's characters are checked.")
+    corps_filter = models.ManyToManyField(
+        EveCorporationInfo, related_name="%(app_label)s_%(class)s_scope",
+        blank=True,
+        help_text="Only check characters in these corporations. Blank for all.")
+    alliances_filter = models.ManyToManyField(
+        EveAllianceInfo, related_name="%(app_label)s_%(class)s_scope",
+        blank=True,
+        help_text="Only check characters in these alliances. Blank for all.")
+
+    class Meta:
+        abstract = True
+
+    def scoped_ownerships(self, users):
+        """CharacterOwnerships for users, narrowed by the scope settings."""
+        co = CharacterOwnership.objects.filter(user__in=users)
+        main_id = F("user__profile__main_character__character_id")
+        if self.character_scope == CharacterScope.MAIN:
+            co = co.filter(character__character_id=main_id)
+        elif self.character_scope == CharacterScope.ALTS:
+            # Without the isnull guard, a NULL main makes the comparison
+            # NULL and SQL drops every character, instead of keeping them all.
+            co = co.exclude(
+                user__profile__main_character__isnull=False,
+                character__character_id=main_id)
+        if self.pk is None:
+            # Unsaved instances (eg built in code by other apps) can't use
+            # their M2Ms, and have no corp/alliance scope to apply anyway.
+            return co
+        corp_ids = list(
+            self.corps_filter.values_list("corporation_id", flat=True))
+        if corp_ids:
+            co = co.filter(character__corporation_id__in=corp_ids)
+        alliance_ids = list(
+            self.alliances_filter.values_list("alliance_id", flat=True))
+        if alliance_ids:
+            co = co.filter(character__alliance_id__in=alliance_ids)
+        return co
+
+    def evaluate(self, users):
+        return self.evaluate_ownerships(users, self.scoped_ownerships(users))
+
+    def evaluate_ownerships(self, users, ownerships) -> dict[int, FilterResult]:
+        raise NotImplementedError(
+            "Subclasses must implement evaluate_ownerships()")
 
 
 class FullyLoadedFilter(FilterBase):
@@ -179,7 +321,7 @@ class UpdateSectionFilter(FilterBase):
         return output
 
 
-class DirectorCorpAuditFilter(FilterBase):
+class DirectorCorpAuditFilter(ScopedFilterBase):
     """
     Every corporation a user holds Director in must be active in Corp Audit:
     a CorporationAudit row exists and every selected section updated within
@@ -198,27 +340,8 @@ class DirectorCorpAuditFilter(FilterBase):
         help_text="Maximum hours since a section's last successful update.")
     pass_if_no_director = models.BooleanField(
         default=True,
-        help_text="Pass users with no Director characters in scope.")
-    reversed_logic = models.BooleanField(
-        default=False,
-        help_text="If set all members with a corp that FAILS the check will pass the test.")
-
-    corps_filter = models.ManyToManyField(
-        EveCorporationInfo, related_name='audit_director_corp_filters', blank=True,
-        help_text="Only consider Directors of these corporations. Blank for all.")
-    alliances_filter = models.ManyToManyField(
-        EveAllianceInfo, related_name='audit_director_corp_filters', blank=True,
-        help_text="Only consider Directors in these alliances. Blank for all.")
-
-    def process_filter(self, user: User):
-        try:
-            return self.audit_filter([user])[user.id]["check"]
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False
-
-    def process_field(self, users):
-        return self.audit_filter(users)
+        help_text="Pass users with no Director characters in scope. This is "
+                  "a real result, so reversed_logic inverts it.")
 
     def _corp_failures(self, corp_ids):
         """corp_id -> failure reason, or None when the corp passes."""
@@ -246,21 +369,9 @@ class DirectorCorpAuditFilter(FilterBase):
             failures[cid] = ", ".join(stale) or None
         return failures
 
-    def audit_filter(self, users):
-        logic = self.reversed_logic
-
-        co = CharacterOwnership.objects.filter(
-            user__in=users,
-            character__characteraudit__characterroles__director=True,
-        )
-        corp_ids = list(self.corps_filter.values_list(
-            "corporation_id", flat=True))
-        if corp_ids:
-            co = co.filter(character__corporation_id__in=corp_ids)
-        alliance_ids = list(
-            self.alliances_filter.values_list("alliance_id", flat=True))
-        if alliance_ids:
-            co = co.filter(character__alliance_id__in=alliance_ids)
+    def evaluate_ownerships(self, users, ownerships):
+        co = ownerships.filter(
+            character__characteraudit__characterroles__director=True)
 
         user_corps = defaultdict(dict)  # user_id -> {corp_id: corp_name}
         for uid, cid, cname in co.values_list(
@@ -270,21 +381,20 @@ class DirectorCorpAuditFilter(FilterBase):
         failures = self._corp_failures(
             {cid for corps in user_corps.values() for cid in corps})
 
-        output = {}
-        for u in users:
-            corps = user_corps.get(u.id)
-            if not corps:
-                passed = self.pass_if_no_director
-                message = "No Director Corps"
-            else:
-                failing = sorted(
-                    (name, failures[cid]) for cid, name in corps.items() if failures[cid])
-                passed = not failing
-                message = ", ".join(
+        # Having no Directors isn't missing data, it's nothing to check.
+        results = {
+            u.id: FilterResult(self.pass_if_no_director, "No Director Corps")
+            for u in users
+        }
+        for uid, corps in user_corps.items():
+            failing = sorted(
+                (name, failures[cid]) for cid, name in corps.items() if failures[cid])
+            results[uid] = FilterResult(
+                passed=not failing,
+                message=", ".join(
                     f"{name} ({reason})" for name, reason in failing
-                ) or "All Director Corps Audited"
-            output[u.id] = {"message": message, "check": passed != logic}
-        return output
+                ) or "All Director Corps Audited")
+        return results
 
 
 class HighestSPFilter(FilterBase):

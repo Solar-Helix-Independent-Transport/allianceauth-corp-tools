@@ -1,5 +1,7 @@
 # Standard Library
+from collections import defaultdict
 from datetime import timedelta
+from unittest.mock import patch
 
 # Django
 from django.contrib.auth.models import User
@@ -16,15 +18,17 @@ from allianceauth.eveonline.models import (
 from allianceauth.tests.auth_utils import AuthUtils
 
 # AA Example App
+from corptools import app_settings
 from corptools import models as ct_models
 from corptools.admin import DirectorCorpAuditFilterForm
+from corptools.models.filters import FilterResult, UserFilterBase
 
 
 def _ts(hours_ago):
     return (timezone.now() - timedelta(hours=hours_ago)).isoformat()
 
 
-class TestDirectorCorpAuditFilter(TestCase):
+class DirectorFixtures(TestCase):
     """
     Corps:
       100 Alpha Corp   - audited, tracking + structures fresh
@@ -112,6 +116,9 @@ class TestDirectorCorpAuditFilter(TestCase):
 
     def _all_users(self):
         return User.objects.filter(username__startswith="dir_")
+
+
+class TestDirectorCorpAuditFilter(DirectorFixtures):
 
     def test_default_window_and_messages(self):
         result = self._filter().audit_filter(self._all_users())
@@ -222,7 +229,7 @@ class TestDirectorCorpAuditFilter(TestCase):
     def test_admin_form_requires_sections(self):
         data = {
             "name": "x", "description": "y", "max_age_hours": 24,
-            "pass_if_no_director": True,
+            "pass_if_no_director": True, "character_scope": "all",
         }
         form = DirectorCorpAuditFilterForm(data={**data, "sections": []})
         self.assertFalse(form.is_valid())
@@ -270,3 +277,199 @@ class TestDirectorCorpAuditFilter(TestCase):
             corps = form.fields["corps_filter"].widget.widget
             self.assertIsInstance(alliances, FilteredSelectMultiple)
             self.assertIsInstance(corps, AutocompleteSelectMultiple)
+
+
+class TestScopedFilterBase(DirectorFixtures):
+    """
+    ScopedFilterBase behaviour, exercised through DirectorCorpAuditFilter.
+    u_mixed: main in Alpha (fresh), alt in Bravo (stale structures).
+    """
+
+    def _disabled_module(self):
+        return (
+            patch.object(ct_models.DirectorCorpAuditFilter,
+                         "required_modules", ("CT_CHAR_MAIL_MODULE",)),
+            patch.object(app_settings, "CT_CHAR_MAIL_MODULE", False),
+        )
+
+    def test_scope_main_only(self):
+        result = self._filter(character_scope="main").audit_filter(
+            self._all_users())
+        self.assertEqual(result[self.u_mixed.id],
+                         {"message": "All Director Corps Audited", "check": True})
+
+    def test_scope_alts_only(self):
+        result = self._filter(character_scope="alts").audit_filter(
+            self._all_users())
+        self.assertEqual(result[self.u_mixed.id],
+                         {"message": "Bravo Corp (Structures)", "check": False})
+        # Only the main is a director, so no alt is in scope.
+        self.assertEqual(result[self.u_nondir_alt.id],
+                         {"message": "No Director Corps", "check": True})
+
+    def test_scope_without_main_character(self):
+        user = self._user("nomain", [(300, True)])
+        user.profile.main_character = None
+        user.profile.save()
+
+        alts = self._filter(character_scope="alts").audit_filter([user])
+        self.assertEqual(alts[user.id]["message"], "Charlie Corp (No Audit)")
+
+        main = self._filter(character_scope="main").audit_filter([user])
+        self.assertEqual(main[user.id]["message"], "No Director Corps")
+
+    def test_scope_combines_with_corp_filter(self):
+        _filter = self._filter(character_scope="alts")
+        _filter.corps_filter.add(self.corps[100])
+        result = _filter.audit_filter(self._all_users())
+        # Bravo alt is out of corp scope, Alpha main is out of alt scope.
+        self.assertEqual(result[self.u_mixed.id]["message"],
+                         "No Director Corps")
+
+    def test_accepts_queryset_list_and_single_user(self):
+        _filter = self._filter()
+        from_qs = _filter.audit_filter(self._all_users())
+        from_list = _filter.audit_filter(list(self._all_users()))
+        self.assertEqual(from_qs, from_list)
+        self.assertEqual(_filter.audit_filter([self.u_mixed])[self.u_mixed.id],
+                         from_qs[self.u_mixed.id])
+
+    def test_module_disabled_always_fails(self):
+        for reversed_logic in (False, True):
+            _filter = self._filter(reversed_logic=reversed_logic)
+            p1, p2 = self._disabled_module()
+            with p1, p2:
+                result = _filter.audit_filter(self._all_users())
+            for user in (self.u_mixed, self.u_good, self.u_none):
+                self.assertEqual(
+                    result[user.id],
+                    {"message": "Module Disabled", "check": False},
+                    (user.username, reversed_logic))
+
+    def test_hook_skips_filters_with_disabled_modules(self):
+        # AA Example App
+        from corptools.auth_hooks import filters
+        with patch.object(ct_models.DirectorCorpAuditFilter,
+                          "required_modules", ("CT_CHAR_MAIL_MODULE",)):
+            with patch.object(app_settings, "CT_CHAR_MAIL_MODULE", False):
+                self.assertNotIn(ct_models.DirectorCorpAuditFilter, filters())
+            with patch.object(app_settings, "CT_CHAR_MAIL_MODULE", True):
+                self.assertIn(ct_models.DirectorCorpAuditFilter, filters())
+        # Filters not built on the base are always registered.
+        self.assertIn(ct_models.Rolefilter, filters())
+
+    def test_no_data_always_fails(self):
+        for reversed_logic in (False, True):
+            _filter = self._filter(reversed_logic=reversed_logic)
+            with patch.object(
+                ct_models.DirectorCorpAuditFilter, "evaluate",
+                return_value={
+                    self.u_good.id: FilterResult(None, "Token Expired")},
+            ):
+                result = _filter.audit_filter([self.u_good, self.u_none])
+            # Explicit no data keeps its message, a missing user gets the
+            # default one, and both fail whichever way the logic points.
+            self.assertEqual(result[self.u_good.id],
+                             {"message": "Token Expired", "check": False})
+            self.assertEqual(result[self.u_none.id],
+                             {"message": "No Data", "check": False})
+
+    def test_no_director_is_a_real_result_not_no_data(self):
+        # Reversed inverts "No Director Corps" because it isn't no data.
+        result = self._filter(reversed_logic=True).audit_filter(
+            [self.u_none])
+        self.assertEqual(result[self.u_none.id],
+                         {"message": "No Director Corps", "check": False})
+        result = self._filter(
+            reversed_logic=True, pass_if_no_director=False
+        ).audit_filter([self.u_none])
+        self.assertEqual(result[self.u_none.id],
+                         {"message": "No Director Corps", "check": True})
+
+    def test_process_filter_fails_closed_on_error(self):
+        _filter = self._filter()
+        with patch.object(ct_models.DirectorCorpAuditFilter, "evaluate",
+                          side_effect=RuntimeError("boom")):
+            self.assertFalse(_filter.process_filter(self.u_good))
+
+    def test_base_defaults(self):
+        # AA Example App
+        from corptools.models.filters import ScopedFilterBase
+        names = {f.name for f in ScopedFilterBase._meta.get_fields()}
+        self.assertNotIn("no_data_pass", names)
+        self.assertTrue(self._filter().pass_if_no_director)
+        self.assertFalse(self._filter().reversed_logic)
+        self.assertEqual(self._filter().character_scope, "all")
+
+    def test_unsaved_instance_works(self):
+        # allianceauth-fat-filters builds filters in code without saving.
+        unsaved = ct_models.DirectorCorpAuditFilter(
+            name="x", description="y", sections=["tracking", "structures"])
+        self.assertIsNone(unsaved.pk)
+        self.assertEqual(unsaved.audit_filter(self._all_users()),
+                         self._filter().audit_filter(self._all_users()))
+
+
+class _CharacterCountFilter(UserFilterBase):
+    """Test-only filter: passes users with at least min_chars characters."""
+    min_chars = 2
+
+    class Meta:
+        app_label = "corptools"
+        managed = False
+
+    def evaluate(self, users):
+        counts = defaultdict(int)
+        for uid in CharacterOwnership.objects.filter(
+                user__in=users).values_list("user_id", flat=True):
+            counts[uid] += 1
+        return {uid: FilterResult(n >= self.min_chars, f"{n} characters")
+                for uid, n in counts.items()}
+
+
+class TestUserFilterBase(DirectorFixtures):
+    """The unscoped base, used unsaved the way other apps build filters."""
+
+    def test_has_no_scope_fields(self):
+        names = {f.name for f in _CharacterCountFilter._meta.get_fields()}
+        self.assertNotIn("no_data_pass", names)
+        self.assertIn("reversed_logic", names)
+        self.assertNotIn("character_scope", names)
+        self.assertNotIn("corps_filter", names)
+
+    def test_results_and_no_data(self):
+        nochars = AuthUtils.create_user("dir_nochars")
+        result = _CharacterCountFilter(name="x", description="y").audit_filter(
+            [self.u_good, self.u_mixed, nochars])
+        self.assertEqual(result[self.u_good.id],
+                         {"message": "1 characters", "check": False})
+        self.assertEqual(result[self.u_mixed.id],
+                         {"message": "2 characters", "check": True})
+        self.assertEqual(result[nochars.id],
+                         {"message": "No Data", "check": False})
+
+    def test_reversed_never_passes_no_data(self):
+        nochars = AuthUtils.create_user("dir_nochars")
+        _filter = _CharacterCountFilter(
+            name="x", description="y", reversed_logic=True)
+        result = _filter.audit_filter([self.u_good, self.u_mixed, nochars])
+        self.assertTrue(result[self.u_good.id]["check"])
+        self.assertFalse(result[self.u_mixed.id]["check"])
+        self.assertFalse(result[nochars.id]["check"])
+
+    def test_process_filter_and_field(self):
+        _filter = _CharacterCountFilter(name="x", description="y")
+        self.assertTrue(_filter.process_filter(self.u_mixed))
+        self.assertFalse(_filter.process_filter(self.u_good))
+        self.assertEqual(_filter.process_field([self.u_mixed]),
+                         _filter.audit_filter([self.u_mixed]))
+
+    def test_module_disabled(self):
+        _filter = _CharacterCountFilter(name="x", description="y")
+        with patch.object(_CharacterCountFilter, "required_modules",
+                          ("CT_CHAR_MAIL_MODULE",)), \
+                patch.object(app_settings, "CT_CHAR_MAIL_MODULE", False):
+            self.assertFalse(_CharacterCountFilter.is_available())
+            result = _filter.audit_filter([self.u_mixed])
+        self.assertEqual(result[self.u_mixed.id],
+                         {"message": "Module Disabled", "check": False})

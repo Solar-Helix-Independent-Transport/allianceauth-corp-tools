@@ -113,7 +113,8 @@ def register_url():
 @hooks.register("secure_group_filters")
 def filters():
     # Hey nerd, if you create a filter BEFORE its registered here. It wont appear until you edit and save it.
-    return [
+    # Filters with required_modules are left out while those modules are off.
+    _filters = [
         models.AssetsFilter,
         models.LastLoginfilter,
         models.FullyLoadedFilter,
@@ -131,6 +132,8 @@ def filters():
         models.JumpCloneFilter,
         models.MiningFilter,
     ]
+    return [f for f in _filters
+            if getattr(f, "is_available", lambda: True)()]
 
 
 @hooks.register('discord_cogs_hook')

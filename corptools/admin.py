@@ -521,14 +521,24 @@ class DirectorCorpAuditFilterForm(forms.ModelForm):
         fields = "__all__"
 
 
-class DirectorCorpAuditFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
-    form = DirectorCorpAuditFilterForm
+class ScopedFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
+    """
+    Admin base for ScopedFilterBase filters. Subclasses add their own
+    columns ahead of scope_list_display.
+    """
     autocomplete_fields = ["corps_filter"]
     # AA core EveAllianceInfoAdmin searches a non-field "ticker", which
     # breaks alliance autocomplete, so use a plain picker instead.
     filter_horizontal = ["alliances_filter"]
+    scope_list_display = ['character_scope', 'reversed_logic']
+    list_display = ['__str__', *scope_list_display]
+
+
+class DirectorCorpAuditFilterAdmin(ScopedFilterAdmin):
+    form = DirectorCorpAuditFilterForm
     list_display = ['__str__', 'sections', 'max_age_hours',
-                    'pass_if_no_director', 'reversed_logic']
+                    'pass_if_no_director',
+                    *ScopedFilterAdmin.scope_list_display]
 
 
 if apps.is_installed('securegroups'):
