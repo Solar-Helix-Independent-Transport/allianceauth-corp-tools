@@ -363,11 +363,13 @@ class CurrentShipFilterAdmin(ScopedFilterAdmin):
         return self._list_2_html_w_tooltips(my_regions, 10)
 
 
-class MiningFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
+class MiningFilterAdmin(ScopedFilterAdmin):
     list_display = ['__str__', 'look_back_days', 'min_volume', '_types', '_groups',
-                    '_systems', '_constellations', '_regions', 'reversed_logic']
+                    '_systems', '_constellations', '_regions',
+                    *ScopedFilterAdmin.scope_list_display]
     autocomplete_fields = ["types", "groups",
-                           "systems", "constellations", "regions"]
+                           "systems", "constellations", "regions",
+                           *ScopedFilterAdmin.autocomplete_fields]
 
     def _list_2_html_w_tooltips(self, my_items: list, max_items: int) -> str:
         """converts list of strings into HTML with cutoff and tooltip"""
@@ -473,9 +475,14 @@ class TimeInCorpFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
     list_display = ['__str__', 'days_in_corp', 'corp', "reversed_logic"]
 
 
-class PVEIskFilterAdmin(admin.ModelAdmin):
-    list_display = ['__str__', 'stat',
-                    'isk_threshold', 'look_back_days', 'reversed_logic']
+class PVEIskFilterAdmin(ScopedFilterAdmin):
+    list_display = ['__str__', 'stat', 'isk_threshold', 'look_back_days',
+                    *ScopedFilterAdmin.scope_list_display]
+
+
+class HighestSPFilterAdmin(ScopedFilterAdmin):
+    list_display = ['__str__', 'sp_cutoff', 'sum_all_characters',
+                    *ScopedFilterAdmin.scope_list_display]
 
 
 class CharacterAgeFilterAdmin(admin.ModelAdmin):
@@ -575,5 +582,5 @@ if apps.is_installed('securegroups'):
     if app_settings.CT_CHAR_CLONES_MODULE:
         admin.site.register(models.HomeStationFilter, HomeStationFilterAdmin)
         admin.site.register(models.JumpCloneFilter, JumpCloneFilterAdmin)
-    admin.site.register(models.HighestSPFilter)
+    admin.site.register(models.HighestSPFilter, HighestSPFilterAdmin)
     admin.site.register(models.LastLoginfilter, LoginAdmin)

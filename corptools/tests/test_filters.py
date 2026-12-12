@@ -2480,6 +2480,14 @@ class TestSecGroupBotFilters(TestCase):
             reversed_logic=True,
         )
 
+        # User 2 has never had mining pulled: no data, which always fails.
+        self.assertFalse(_filter.process_filter(User.objects.get(id=2)))
+
+        # Once mining is pulled (and empty), mining LESS than 500 passes.
+        audit = self._char_audit_for_user(2)
+        audit.update_timestamps["mining"] = timezone.now().isoformat()
+        audit.save()
+
         self.assertFalse(_filter.process_filter(User.objects.get(id=1)))
         self.assertTrue(_filter.process_filter(User.objects.get(id=2)))
 
@@ -2725,7 +2733,7 @@ class TestSecGroupBotFilters(TestCase):
         self.assertTrue(tests[1]["check"])
         self.assertFalse(tests[2]["check"])
 
-    def test_user_highest_sp_swap_logic(self):
+    def test_user_highest_sp_reversed_logic(self):
         user1_audit = ct_models.CharacterAudit.objects.get(
             character=User.objects.get(id=1).profile.main_character)
         ct_models.SkillTotals.objects.create(
@@ -2735,13 +2743,15 @@ class TestSecGroupBotFilters(TestCase):
             name="Under 5B SP",
             description="Something to tell user",
             sp_cutoff=5_000_000_000,
-            swap_logic=True,
+            reversed_logic=True,
         )
 
-        # swap_logic inverts pass/fail: at/above cutoff now fails.
+        # reversed_logic (was swap_logic) inverts pass/fail: at/above the
+        # cutoff now fails.
         self.assertFalse(_filter.process_filter(User.objects.get(id=1)))
-        # No SkillTotals row at all -> treated as 0 SP -> passes under swap_logic.
-        self.assertTrue(_filter.process_filter(User.objects.get(id=2)))
+        # No SkillTotals row at all is no data, which always fails, even
+        # reversed. (It used to count as 0 SP and pass.)
+        self.assertFalse(_filter.process_filter(User.objects.get(id=2)))
 
     def test_rolefilter_no_roles_selected(self):
         # Regression: previously crashed with IndexError (queries.pop() on

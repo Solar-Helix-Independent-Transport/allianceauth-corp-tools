@@ -365,52 +365,82 @@ class DirectorCorpAuditFilter(ScopedFilterBase):
         return results
 
 
-class HighestSPFilter(FilterBase):
+class _CharacterTotalFilter(ScopedFilterBase):
+    """
+    Shared logic for "a per-user total of the in-scope characters meets a
+    threshold" filters. Subclasses implement totals() and threshold(), and
+    set data_section to the update_timestamps key showing the data was
+    pulled. Users with no total and nothing pulled have no data, so always
+    fail, even reversed.
+    """
+    data_section = ""
+
+    class Meta:
+        abstract = True
+
+    def totals(self, ownerships) -> dict:
+        """{user_id: total} for users with anything to total."""
+        raise NotImplementedError
+
+    def threshold(self):
+        raise NotImplementedError
+
+    def format_total(self, total):
+        return total
+
+    def evaluate_ownerships(self, users, ownerships):
+        totals = self.totals(ownerships)
+        has_data = set(totals)
+        if self.data_section:
+            has_data |= set(ownerships.filter(**{
+                "character__characteraudit__update_timestamps__has_key":
+                    self.data_section,
+            }).values_list("user_id", flat=True))
+        return {
+            uid: FilterResult(totals.get(uid, 0) >= self.threshold(),
+                              self.format_total(totals.get(uid, 0)))
+            for uid in has_data
+        }
+
+
+class HighestSPFilter(_CharacterTotalFilter):
+    """
+    The user's highest SP in-scope character (or all in-scope characters
+    added together) has at least sp_cutoff SP, unallocated included.
+    """
+    no_data_message = "No Skill Data"
+
     sp_cutoff = models.BigIntegerField(default=5000000000)
-    swap_logic = models.BooleanField(default=False)
+    sum_all_characters = models.BooleanField(
+        default=False,
+        help_text="Add up every in-scope character's SP instead of using "
+                  "the highest single character.")
+    reversed_logic = models.BooleanField(
+        default=False,
+        help_text="If set, members BELOW the cutoff pass. Users with no "
+                  "skill data always fail.")
 
     class Meta:
         verbose_name = "Smart Filter: Highest SP Character"
         verbose_name_plural = f"{verbose_name}"
 
-    def process_filter(self, user: User):
-        try:
-            return self.audit_filter([user])[user.id]['check']
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False
+    def threshold(self):
+        return self.sp_cutoff
 
-    def audit_filter(self, users):
-        co = CharacterOwnership.objects.filter(user__in=users)
-        chars = {}
-        all_sp = SkillTotals.objects.filter(
-            character__character__in=co.values_list('character')
-        ).select_related('character__character__character_ownership__user')
-    # total_sp = models.BigIntegerField()
-    # unallocated_sp = models.IntegerField(null=True, default=None)
-
-        failure = self.swap_logic
-        for i in all_sp:
-            uid = i.character.character.character_ownership.user.id
-            tsp = i.total_sp
-            if i.unallocated_sp:
-                tsp += i.unallocated_sp
-
-            if uid not in chars:
-                chars[uid] = tsp
-            elif tsp > chars[uid]:
-                chars[uid] = tsp
-
-        output = defaultdict(lambda: {"message": 0, "check": False})
-        for u in users:
-            c = chars.get(u.id, 0)
-            if c < self.sp_cutoff:
-                output[u.id] = {"message": c, "check": failure}
-                continue
+    def totals(self, ownerships):
+        totals = {}
+        for uid, total_sp, unallocated in SkillTotals.objects.filter(
+            character__character__in=ownerships.values_list("character")
+        ).values_list(
+            "character__character__character_ownership__user_id",
+            "total_sp", "unallocated_sp",
+        ):
+            sp = total_sp + (unallocated or 0)
+            if self.sum_all_characters:
+                totals[uid] = totals.get(uid, 0) + sp
             else:
-                output[u.id] = {"message": c, "check": not failure}
-                continue
-        return output
+                totals[uid] = max(totals.get(uid, 0), sp)
+        return totals
 
 
 class TimeInCorpFilter(FilterBase):
@@ -545,10 +575,13 @@ class TimeInCorpFilter(FilterBase):
         return output
 
 
-class PVEIskFilter(FilterBase):
+class PVEIskFilter(_CharacterTotalFilter):
     class Meta:
         verbose_name = "Smart Filter: PvE ISK Earned"
         verbose_name_plural = verbose_name
+
+    no_data_message = "No Wallet Data"
+    data_section = "wallet"
 
     stat = models.CharField(
         max_length=20,
@@ -561,7 +594,8 @@ class PVEIskFilter(FilterBase):
 
     reversed_logic = models.BooleanField(
         default=False,
-        help_text="If set, members who have earned LESS than the threshold will pass the test."
+        help_text="If set, members who have earned LESS than the threshold "
+                  "will pass the test. Users with no wallet data always fail."
     )
 
     def _totals_queryset(self, character_ids):
@@ -578,33 +612,21 @@ class PVEIskFilter(FilterBase):
             qry = qry.filter(amount__gte=stat_def["minimum_amount"])
         return qry
 
-    def process_filter(self, user: User):
-        logic = self.reversed_logic
-        try:
-            character_ids = CharacterOwnership.objects.filter(
-                user=user).values_list("character_id", flat=True)
-            total = self._totals_queryset(character_ids).aggregate(
-                total=Sum("amount"))["total"] or 0
-            return (total >= self.isk_threshold) != logic
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False != logic
+    def threshold(self):
+        return self.isk_threshold
 
-    def audit_filter(self, users):
-        character_ids = CharacterOwnership.objects.filter(
-            user__in=users).values_list("character_id", flat=True)
-        totals = self._totals_queryset(character_ids).values(
-            uid=F("character__character__character_ownership__user_id")
-        ).annotate(total=Sum("amount"))
-        by_user = {t["uid"]: t["total"] or 0 for t in totals}
+    def format_total(self, total):
+        return f"{total:,.0f} ISK"
 
-        output = defaultdict(
-            lambda: {"message": "", "check": False != self.reversed_logic})
-        for u in users:
-            total = by_user.get(u.id, 0)
-            check = (total >= self.isk_threshold) != self.reversed_logic
-            output[u.id] = {"message": f"{total:,.0f} ISK", "check": check}
-        return output
+    def totals(self, ownerships):
+        return {
+            t["uid"]: t["total"] or 0
+            for t in self._totals_queryset(
+                ownerships.values_list("character_id", flat=True)
+            ).values(
+                uid=F("character__character__character_ownership__user_id")
+            ).annotate(total=Sum("amount"))
+        }
 
 
 class _CharacterMatchFilter(ScopedFilterBase):
@@ -763,10 +785,13 @@ class AssetsFilter(_CharacterMatchFilter):
             "type_name__name")
 
 
-class MiningFilter(FilterBase):
+class MiningFilter(_CharacterTotalFilter):
     class Meta:
         verbose_name = "Smart Filter: Mining Yield"
         verbose_name_plural = verbose_name
+
+    no_data_message = "No Mining Data"
+    data_section = "mining"
 
     # Pochven/Triglavian region id - eve_sde.models.map.POCHVEN_REGION_ID,
     # not re-exported from eve_sde.models, so inlined here.
@@ -813,7 +838,8 @@ class MiningFilter(FilterBase):
 
     reversed_logic = models.BooleanField(
         default=False,
-        help_text="If set, members who mined LESS than the threshold will pass the test."
+        help_text="If set, members who mined LESS than the threshold will "
+                  "pass the test. Users with no mining data always fail."
     )
 
     def _security_status_query(self):
@@ -880,33 +906,21 @@ class MiningFilter(FilterBase):
             volume_yield=F("quantity") * F("type_name__volume")
         )
 
-    def process_filter(self, user: User):
-        logic = self.reversed_logic
-        try:
-            character_ids = CharacterOwnership.objects.filter(
-                user=user).values_list("character_id", flat=True)
-            total = self._totals_queryset(character_ids).aggregate(
-                total=Sum("volume_yield"))["total"] or 0
-            return (total >= self.min_volume) != logic
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False != logic
+    def threshold(self):
+        return self.min_volume
 
-    def audit_filter(self, users):
-        character_ids = CharacterOwnership.objects.filter(
-            user__in=users).values_list("character_id", flat=True)
-        totals = self._totals_queryset(character_ids).values(
-            uid=F("character__character__character_ownership__user_id")
-        ).annotate(total=Sum("volume_yield"))
-        by_user = {t["uid"]: t["total"] or 0 for t in totals}
+    def format_total(self, total):
+        return f"{total:,.1f} m3"
 
-        output = defaultdict(
-            lambda: {"message": "", "check": False != self.reversed_logic})
-        for u in users:
-            total = by_user.get(u.id, 0)
-            check = (total >= self.min_volume) != self.reversed_logic
-            output[u.id] = {"message": f"{total:,.1f} m3", "check": check}
-        return output
+    def totals(self, ownerships):
+        return {
+            t["uid"]: t["total"] or 0
+            for t in self._totals_queryset(
+                ownerships.values_list("character_id", flat=True)
+            ).values(
+                uid=F("character__character__character_ownership__user_id")
+            ).annotate(total=Sum("volume_yield"))
+        }
 
 
 class CurrentShipFilter(_CharacterMatchFilter):
