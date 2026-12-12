@@ -482,7 +482,7 @@ class TestCorporationStatusShapes(ApiShapeTestCase):
         active = self.ca1.pk
 
         with patch.object(ct.CharacterAudit, "is_active",
-                          lambda audit: audit.pk == active):
+                          lambda audit, *args: audit.pk == active):
             data = self.get_json(
                 f"/audit/api/corporation/{self.corp1.corporation_id}"
                 "/character/status")

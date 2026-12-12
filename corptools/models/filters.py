@@ -32,7 +32,13 @@ from allianceauth.eveonline.models import EveAllianceInfo, EveCorporationInfo
 from .. import app_settings, providers
 from ..constants.wallet import PVE_GLANCE_STATS
 from .assets import CharacterAsset
-from .audits import CharacterLocation, CorporationAudit, EveLocation, check_date
+from .audits import (
+    CharacterAudit,
+    CharacterLocation,
+    CorporationAudit,
+    EveLocation,
+    check_date,
+)
 from .clones import Clone, JumpClone
 from .interactions import CharacterTitle, CorporationHistory
 from .mining import CharacterMiningLedger
@@ -198,127 +204,89 @@ class ScopedFilterBase(UserFilterBase):
             "Subclasses must implement evaluate_ownerships()")
 
 
-class FullyLoadedFilter(FilterBase):
+class FullyLoadedFilter(ScopedFilterBase):
+    """
+    Every character in scope has an active CharacterAudit. Users with no
+    characters in scope have no data and always fail.
+    """
+    no_data_message = "No Characters"
+
     reversed_logic = models.BooleanField(
-        default=False, help_text="If set all members WITHOUT audit fully loaded will pass the test.")
+        default=False,
+        help_text="If set all members WITHOUT audit fully loaded will pass "
+                  "the test. Users with no characters always fail.")
     count_message_only = models.BooleanField(default=False)
 
     class Meta:
         verbose_name = "Smart Filter: Audit Fully Loaded"
         verbose_name_plural = verbose_name
 
-    def process_filter(self, user: User):
-        logic = self.reversed_logic
-        try:
-            character_list = user.character_ownerships.all() \
-                .select_related('character', 'character__characteraudit')
+    def evaluate_ownerships(self, users, ownerships):
+        # Same for every character, so work them out once.
+        check_keys = CharacterAudit.active_check_keys()
+        time_ref = CharacterAudit.active_time_ref()
 
-            character_count = character_list.filter(
-                character__characteraudit__isnull=True).count()
-            if character_count == 0:
-                valid_audits = 0
-                character_cnt = 0
-                for c in character_list:
-                    if c.character.characteraudit.is_active():
-                        valid_audits += 1
-                    character_cnt += 1
-                if valid_audits == character_cnt:
-                    return not logic
-                else:
-                    return logic
-            else:
-                return logic
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False
-
-    def process_field(self, users):
-        return self.audit_filter(users)
-
-    def audit_filter(self, users):
-        logic = self.reversed_logic
-        co = CharacterOwnership.objects.filter(user__in=users).select_related(
-            'user', 'character__characteraudit')
-        chars = {}
-        for c in co:
-            if c.user.id not in chars:
-                chars[c.user.id] = []
+        failing = defaultdict(list)  # user_id -> [character names]
+        for c in ownerships.select_related("character__characteraudit"):
+            failing[c.user_id]  # Seen, even if nothing fails.
             try:
-                if not c.character.characteraudit.is_active():
-                    chars[c.user.id].append(c.character.character_name)
+                if c.character.characteraudit.is_active(check_keys, time_ref):
+                    continue
             except ObjectDoesNotExist:
-                chars[c.user.id].append(c.character.character_name)
+                pass
+            failing[c.user_id].append(c.character.character_name)
 
-        output = defaultdict(lambda: {"message": "", "check": logic})
-        for u in users:
-            c = chars.get(u.id, False)
-            if c is not False:
-                if len(c) > 0:
-                    _msg = ", ".join(c)
-                    if self.count_message_only:
-                        _msg = len(c)
-                    output[u.id] = {"message": _msg, "check": logic}
-                    continue
-                else:
-                    output[u.id] = {
-                        "message": "All Characters Loaded", "check": not logic}
-                    continue
-            output[u.id] = {"message": "", "check": logic}
-        return output
+        results = {}
+        for uid, names in failing.items():
+            if not names:
+                results[uid] = FilterResult(True, "All Characters Loaded")
+            else:
+                results[uid] = FilterResult(
+                    False,
+                    len(names) if self.count_message_only else ", ".join(names))
+        return results
 
 
-class UpdateSectionFilter(FilterBase):
+class UpdateSectionFilter(ScopedFilterBase):
+    """
+    Every character in scope has an audit, with each selected section
+    updated within CT_CHAR_MAX_INACTIVE_DAYS. Users with no characters in
+    scope have no data and always fail.
+    """
     class Meta:
         verbose_name = "Smart Filter: Character Update Section(s) Loaded"
         verbose_name_plural = verbose_name
 
+    no_data_message = "No Characters"
+
     sections = models.JSONField(default=list)
     reversed_logic = models.BooleanField(
         default=False,
-        help_text="If set all members WITHOUT the selected sections loaded will pass the test.")
+        help_text="If set all members WITHOUT the selected sections loaded "
+                  "will pass the test. Users with no characters always fail.")
 
-    def process_filter(self, user: User):
-        try:
-            return self.audit_filter([user])[user.id]['check']
-        except Exception as e:
-            logger.error(e, exc_info=1)
-            return False
+    def evaluate_ownerships(self, users, ownerships):
+        time_ref = timezone.now() - datetime.timedelta(
+            days=app_settings.CT_CHAR_MAX_INACTIVE_DAYS)
 
-    def audit_filter(self, users):
-        logic = self.reversed_logic
-        time_ref = timezone.now() - datetime.timedelta(days=app_settings.CT_CHAR_MAX_INACTIVE_DAYS)
-
-        co = CharacterOwnership.objects.filter(user__in=users).select_related(
-            'user', 'character__characteraudit')
-
-        chars = {}  # user_id -> [failing character names]
-        seen = set()
-        for c in co:
-            seen.add(c.user_id)
-            chars.setdefault(c.user_id, [])
+        failing = defaultdict(set)  # user_id -> {character names}
+        for c in ownerships.select_related("character__characteraudit"):
+            failing[c.user_id]  # Seen, even if nothing fails.
             try:
                 audit = c.character.characteraudit
             except ObjectDoesNotExist:
-                chars[c.user_id].append(c.character.character_name)
+                failing[c.user_id].add(c.character.character_name)
                 continue
             for key in self.sections:
                 if not check_date(audit.get_update_time(key), time_ref):
-                    chars[c.user_id].append(c.character.character_name)
+                    failing[c.user_id].add(c.character.character_name)
                     break
 
-        output = defaultdict(lambda: {"message": "", "check": logic})
-        for u in users:
-            if u.id not in seen:
-                output[u.id] = {"message": "No Characters", "check": logic}
-                continue
-            failing = chars[u.id]
-            if failing:
-                output[u.id] = {
-                    "message": ", ".join(sorted(set(failing))), "check": logic}
-            else:
-                output[u.id] = {
-                    "message": "All Sections Loaded", "check": not logic}
-        return output
+        return {
+            uid: FilterResult(False, ", ".join(sorted(names))) if names
+            else FilterResult(True, "All Sections Loaded")
+            for uid, names in failing.items()
+        }
 
 
 class DirectorCorpAuditFilter(ScopedFilterBase):

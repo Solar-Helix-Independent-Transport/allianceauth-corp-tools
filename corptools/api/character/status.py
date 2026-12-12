@@ -46,6 +46,9 @@ class StatusApiEndpoints:
             output = {"characters": [],
                       "main": main
                       }
+            # Same for every character, so work them out once.
+            check_keys = models.CharacterAudit.active_check_keys()
+            time_ref = models.CharacterAudit.active_time_ref()
             for character in characters:
                 last_login = None
                 last_logout = None
@@ -75,7 +78,8 @@ class StatusApiEndpoints:
                             grp[1])
                     _o.update({
                         "isk": character.characteraudit.balance,
-                        "active": character.characteraudit.is_active(),
+                        "active": character.characteraudit.is_active(
+                            check_keys, time_ref),
                         "last_updates": _updates
                     })
                     try:

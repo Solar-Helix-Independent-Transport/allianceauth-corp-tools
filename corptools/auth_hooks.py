@@ -26,10 +26,14 @@ class MemberAudit(MenuItemHook):
 
             ).select_related('character__characteraudit')
 
+            # Same for every character, so work them out once.
+            check_keys = models.CharacterAudit.active_check_keys()
+            time_ref = models.CharacterAudit.active_time_ref()
             inactive_count = 0
             for c in chars:
                 try:
-                    if not c.character.characteraudit.is_active():
+                    if not c.character.characteraudit.is_active(
+                            check_keys, time_ref):
                         inactive_count += 1
                 except models.CharacterAudit.DoesNotExist:
                     inactive_count += 1

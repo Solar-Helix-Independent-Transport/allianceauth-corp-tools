@@ -258,52 +258,79 @@ class CharacterAudit(models.Model):
     def set_update_time(self, key: str) -> None:
         self.update_timestamps[key] = timezone.now().isoformat()
 
-    def is_active(self):
-        time_ref = timezone.now() - datetime.timedelta(days=app_settings.CT_CHAR_MAX_INACTIVE_DAYS)
-        ct_conf = CorptoolsConfiguration.get_solo()
+    @classmethod
+    def active_check_keys(cls, ct_conf=None) -> tuple[str, ...]:
+        """
+        The update sections a character needs fresh to count as active,
+        from app settings and the CorptoolsConfiguration toggles. The same
+        for every character, so bulk callers should compute it once and
+        pass it to is_active().
+        """
+        if ct_conf is None:
+            ct_conf = CorptoolsConfiguration.get_solo()
+        s = app_settings
+        rules = (
+            # Note: pub_data is checked when corp history is IGNORED.
+            (s.CT_CHAR_ACTIVE_IGNORE_CORP_HISTORY and not ct_conf.disable_update_pub_data,
+             ('pub_data',)),
+            (s.CT_CHAR_ASSETS_MODULE and not s.CT_CHAR_ACTIVE_IGNORE_ASSETS_MODULE
+             and not ct_conf.disable_update_assets,
+             ('assets',)),
+            (s.CT_CHAR_CLONES_MODULE and not s.CT_CHAR_ACTIVE_IGNORE_CLONES_MODULE
+             and not ct_conf.disable_update_clones,
+             ('clones',)),
+            (s.CT_CHAR_SKILLS_MODULE and not s.CT_CHAR_ACTIVE_IGNORE_SKILLS_MODULE
+             and not ct_conf.disable_update_skills,
+             ('skills', 'skill_que')),
+            (s.CT_CHAR_WALLET_MODULE and not s.CT_CHAR_ACTIVE_IGNORE_WALLET_MODULE
+             and not ct_conf.disable_update_wallet,
+             ('wallet', 'orders')),
+            (s.CT_CHAR_NOTIFICATIONS_MODULE and not s.CT_CHAR_ACTIVE_IGNORE_NOTIFICATIONS_MODULE
+             and not ct_conf.disable_update_notif,
+             ('notif',)),
+            (s.CT_CHAR_ROLES_MODULE and not s.CT_CHAR_ACTIVE_IGNORE_ROLES_MODULE
+             and not ct_conf.disable_update_roles,
+             ('roles',)),
+            (s.CT_CHAR_MAIL_MODULE and not s.CT_CHAR_ACTIVE_IGNORE_MAIL_MODULE
+             and not ct_conf.disable_update_mails,
+             ('mails',)),
+            (s.CT_CHAR_LOYALTYPOINTS_MODULE and not s.CT_CHAR_ACTIVE_IGNORE_LOYALTYPOINTS_MODULE
+             and not ct_conf.disable_update_loyaltypoints,
+             ('loyaltypoints',)),
+            (s.CT_CHAR_MINING_MODULE and not s.CT_CHAR_ACTIVE_IGNORE_MINING_MODULE
+             and not ct_conf.disable_update_mining,
+             ('mining',)),
+            # Note: both mercenary sections are gated on the structures module.
+            (s.CT_CHAR_STRUCTURES_MODULE and not s.CT_CHAR_ACTIVE_IGNORE_MERCENARY_DENS_MODULE
+             and not ct_conf.disable_update_mercenary_dens,
+             ('mercenary_dens',)),
+            (s.CT_CHAR_STRUCTURES_MODULE
+             and not s.CT_CHAR_ACTIVE_IGNORE_MERCENARY_TACTICAL_OPERATIONS_MODULE
+             and not ct_conf.disable_update_mercenary_tactical_operations,
+             ('mercenary_tactical_operations',)),
+        )
+        return tuple(key for enabled, keys in rules if enabled for key in keys)
 
+    @staticmethod
+    def active_time_ref() -> datetime.datetime:
+        return timezone.now() - datetime.timedelta(
+            days=app_settings.CT_CHAR_MAX_INACTIVE_DAYS)
+
+    def is_active(self, check_keys=None, time_ref=None):
+        """
+        Whether every section in check_keys updated after time_ref, saving
+        the active flag if it changed. Bulk callers should pass both,
+        computed once, from active_check_keys() and active_time_ref().
+        """
         try:
-            is_active = True
-            if app_settings.CT_CHAR_ACTIVE_IGNORE_CORP_HISTORY and not ct_conf.disable_update_pub_data:
-                is_active = is_active and check_date(
-                    self.get_update_time('pub_data'), time_ref)
-            if app_settings.CT_CHAR_ASSETS_MODULE and not app_settings.CT_CHAR_ACTIVE_IGNORE_ASSETS_MODULE and not ct_conf.disable_update_assets:
-                is_active = is_active and check_date(
-                    self.get_update_time('assets'), time_ref)
-            if app_settings.CT_CHAR_CLONES_MODULE and not app_settings.CT_CHAR_ACTIVE_IGNORE_CLONES_MODULE and not ct_conf.disable_update_clones:
-                is_active = is_active and check_date(
-                    self.get_update_time('clones'), time_ref)
-            if app_settings.CT_CHAR_SKILLS_MODULE and not app_settings.CT_CHAR_ACTIVE_IGNORE_SKILLS_MODULE and not ct_conf.disable_update_skills:
-                is_active = is_active and check_date(
-                    self.get_update_time('skills'), time_ref)
-                is_active = is_active and check_date(
-                    self.get_update_time('skill_que'), time_ref)
-            if app_settings.CT_CHAR_WALLET_MODULE and not app_settings.CT_CHAR_ACTIVE_IGNORE_WALLET_MODULE and not ct_conf.disable_update_wallet:
-                is_active = is_active and check_date(
-                    self.get_update_time('wallet'), time_ref)
-                is_active = is_active and check_date(
-                    self.get_update_time('orders'), time_ref)
-            if app_settings.CT_CHAR_NOTIFICATIONS_MODULE and not app_settings.CT_CHAR_ACTIVE_IGNORE_NOTIFICATIONS_MODULE and not ct_conf.disable_update_notif:
-                is_active = is_active and check_date(
-                    self.get_update_time('notif'), time_ref)
-            if app_settings.CT_CHAR_ROLES_MODULE and not app_settings.CT_CHAR_ACTIVE_IGNORE_ROLES_MODULE and not ct_conf.disable_update_roles:
-                is_active = is_active and check_date(
-                    self.get_update_time('roles'), time_ref)
-            if app_settings.CT_CHAR_MAIL_MODULE and not app_settings.CT_CHAR_ACTIVE_IGNORE_MAIL_MODULE and not ct_conf.disable_update_mails:
-                is_active = is_active and check_date(
-                    self.get_update_time('mails'), time_ref)
-            if app_settings.CT_CHAR_LOYALTYPOINTS_MODULE and not app_settings.CT_CHAR_ACTIVE_IGNORE_LOYALTYPOINTS_MODULE and not ct_conf.disable_update_loyaltypoints:
-                is_active = is_active and check_date(
-                    self.get_update_time('loyaltypoints'), time_ref)
-            if app_settings.CT_CHAR_MINING_MODULE and not app_settings.CT_CHAR_ACTIVE_IGNORE_MINING_MODULE and not ct_conf.disable_update_mining:
-                is_active = is_active and check_date(
-                    self.get_update_time('mining'), time_ref)
-            if app_settings.CT_CHAR_STRUCTURES_MODULE and not app_settings.CT_CHAR_ACTIVE_IGNORE_MERCENARY_DENS_MODULE and not ct_conf.disable_update_mercenary_dens:
-                is_active = is_active and check_date(
-                    self.get_update_time('mercenary_dens'), time_ref)
-            if app_settings.CT_CHAR_STRUCTURES_MODULE and not app_settings.CT_CHAR_ACTIVE_IGNORE_MERCENARY_TACTICAL_OPERATIONS_MODULE and not ct_conf.disable_update_mercenary_tactical_operations:
-                is_active = is_active and check_date(
-                    self.get_update_time('mercenary_tactical_operations'), time_ref)
+            if check_keys is None:
+                check_keys = self.active_check_keys()
+            if time_ref is None:
+                time_ref = self.active_time_ref()
+
+            is_active = all(
+                check_date(self.get_update_time(key), time_ref)
+                for key in check_keys)
 
             if self.active != is_active:
                 self.active = is_active

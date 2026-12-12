@@ -30,6 +30,19 @@ class AutocompleteMediaMixin:
         return field
 
 
+class ScopedFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
+    """
+    Admin base for ScopedFilterBase filters. Subclasses add their own
+    columns ahead of scope_list_display.
+    """
+    autocomplete_fields = ["corps_filter"]
+    # AA core EveAllianceInfoAdmin searches a non-field "ticker", which
+    # breaks alliance autocomplete, so use a plain picker instead.
+    filter_horizontal = ["alliances_filter"]
+    scope_list_display = ['character_scope', 'reversed_logic']
+    list_display = ['__str__', *scope_list_display]
+
+
 @admin.register(models.EveLocation)
 class EveLocationAdmin(admin.ModelAdmin):
     search_fields = ['location_name']
@@ -503,9 +516,15 @@ class UpdateSectionFilterForm(forms.ModelForm):
         fields = "__all__"
 
 
-class UpdateSectionFilterAdmin(admin.ModelAdmin):
+class UpdateSectionFilterAdmin(ScopedFilterAdmin):
     form = UpdateSectionFilterForm
-    list_display = ['__str__', 'sections', 'reversed_logic']
+    list_display = ['__str__', 'sections',
+                    *ScopedFilterAdmin.scope_list_display]
+
+
+class FullyLoadedFilterAdmin(ScopedFilterAdmin):
+    list_display = ['__str__', 'count_message_only',
+                    *ScopedFilterAdmin.scope_list_display]
 
 
 class DirectorCorpAuditFilterForm(forms.ModelForm):
@@ -521,19 +540,6 @@ class DirectorCorpAuditFilterForm(forms.ModelForm):
         fields = "__all__"
 
 
-class ScopedFilterAdmin(AutocompleteMediaMixin, admin.ModelAdmin):
-    """
-    Admin base for ScopedFilterBase filters. Subclasses add their own
-    columns ahead of scope_list_display.
-    """
-    autocomplete_fields = ["corps_filter"]
-    # AA core EveAllianceInfoAdmin searches a non-field "ticker", which
-    # breaks alliance autocomplete, so use a plain picker instead.
-    filter_horizontal = ["alliances_filter"]
-    scope_list_display = ['character_scope', 'reversed_logic']
-    list_display = ['__str__', *scope_list_display]
-
-
 class DirectorCorpAuditFilterAdmin(ScopedFilterAdmin):
     form = DirectorCorpAuditFilterForm
     list_display = ['__str__', 'sections', 'max_age_hours',
@@ -542,7 +548,7 @@ class DirectorCorpAuditFilterAdmin(ScopedFilterAdmin):
 
 
 if apps.is_installed('securegroups'):
-    admin.site.register(models.FullyLoadedFilter)
+    admin.site.register(models.FullyLoadedFilter, FullyLoadedFilterAdmin)
     admin.site.register(models.UpdateSectionFilter, UpdateSectionFilterAdmin)
     admin.site.register(models.DirectorCorpAuditFilter,
                         DirectorCorpAuditFilterAdmin)
