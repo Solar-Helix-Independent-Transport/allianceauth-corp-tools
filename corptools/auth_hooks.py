@@ -126,6 +126,7 @@ def filters():
         models.DirectorCorpAuditFilter,
         models.Skillfilter,
         models.TimeInCorpFilter,
+        models.CorporationHistoryFilter,
         models.CharacterAgeFilter,
         models.PVEIskFilter,
         models.Rolefilter,

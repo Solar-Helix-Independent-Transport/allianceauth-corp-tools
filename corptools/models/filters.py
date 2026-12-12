@@ -454,6 +454,91 @@ class HighestSPFilter(_CharacterTotalFilter):
         return totals
 
 
+class CorporationHistoryFilter(ScopedFilterBase):
+    """
+    Any in-scope character has a stint in one of the listed corporations
+    that overlaps the last look_back_days (0 for ever). A stint runs until
+    the character's next stint starts; the latest stint is the current one.
+    Users with no corp history for any in-scope character have no data.
+    """
+    class Meta:
+        verbose_name = "Smart Filter: Corporation History"
+        verbose_name_plural = verbose_name
+
+    no_data_message = "No Corp History"
+
+    corporations = models.ManyToManyField(
+        EveCorporationInfo,
+        related_name="corptools_corp_history_filters",
+        blank=True,
+        help_text="Pass characters who have been in any of these corporations.")
+    look_back_days = models.PositiveIntegerField(
+        default=0,
+        help_text="Only count membership overlapping the last N days. "
+                  "0 for any time.")
+    include_current = models.BooleanField(
+        default=True,
+        help_text="Count a character's current corporation, not just past "
+                  "ones.")
+
+    def evaluate_ownerships(self, users, ownerships):
+        if self.pk is None:
+            return {}  # Unsaved: no corporations to look for.
+        corp_ids = set(self.corporations.values_list(
+            "corporation_id", flat=True))
+        if not corp_ids:
+            return {}  # Nothing to look for: no data, so everyone fails.
+
+        stints = defaultdict(list)  # audit id -> [stint rows]
+        owners = {}  # audit id -> (user_id, character name)
+        for uid, audit_id, char_name, corp_id, corp_name, start, record_id in (
+            CorporationHistory.objects.filter(
+                character__character__in=ownerships.values_list("character")
+            ).values_list(
+                "character__character__character_ownership__user_id",
+                "character_id",
+                "character__character__character_name",
+                "corporation_id",
+                "corporation_name__name",
+                "start_date",
+                "record_id",
+            )
+        ):
+            owners[audit_id] = (uid, char_name)
+            stints[audit_id].append((start, record_id, corp_id, corp_name))
+
+        window_start = None
+        if self.look_back_days:
+            window_start = timezone.now() - datetime.timedelta(
+                days=self.look_back_days)
+
+        has_data = set()
+        found = defaultdict(list)  # user_id -> [(char, start, line)]
+        for audit_id, rows in stints.items():
+            uid, char_name = owners[audit_id]
+            has_data.add(uid)
+            rows.sort(key=lambda r: (r[0], r[1]))
+            for i, (start, _, corp_id, corp_name) in enumerate(rows):
+                end = rows[i + 1][0] if i + 1 < len(rows) else None
+                if corp_id not in corp_ids:
+                    continue
+                if end is None and not self.include_current:
+                    continue
+                if window_start and end is not None and end <= window_start:
+                    continue  # Left before the window began.
+                ended = end.date().isoformat() if end else "now"
+                found[uid].append((
+                    char_name, start,
+                    f"{char_name}: {corp_name or corp_id} "
+                    f"({start.date().isoformat()} \u2192 {ended})"))
+
+        results = {uid: FilterResult(False, "") for uid in has_data}
+        for uid, lines in found.items():
+            results[uid] = FilterResult(
+                True, "<br>".join(line for _, _, line in sorted(lines)))
+        return results
+
+
 class TimeInCorpFilter(UserFilterBase):
     class Meta:
         verbose_name = "Smart Filter: Main's Time in Corp"

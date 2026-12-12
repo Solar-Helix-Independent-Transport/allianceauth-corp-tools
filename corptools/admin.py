@@ -485,6 +485,13 @@ class HighestSPFilterAdmin(ScopedFilterAdmin):
                     *ScopedFilterAdmin.scope_list_display]
 
 
+class CorporationHistoryFilterAdmin(ScopedFilterAdmin):
+    autocomplete_fields = ["corporations",
+                           *ScopedFilterAdmin.autocomplete_fields]
+    list_display = ['__str__', 'look_back_days', 'include_current',
+                    *ScopedFilterAdmin.scope_list_display]
+
+
 class CharacterAgeFilterAdmin(admin.ModelAdmin):
     list_display = ['__str__', 'min_age', "reversed_logic"]
 
@@ -566,6 +573,8 @@ if apps.is_installed('securegroups'):
     admin.site.register(models.DirectorCorpAuditFilter,
                         DirectorCorpAuditFilterAdmin)
     admin.site.register(models.TimeInCorpFilter, TimeInCorpFilterAdmin)
+    admin.site.register(models.CorporationHistoryFilter,
+                        CorporationHistoryFilterAdmin)
     admin.site.register(models.CharacterAgeFilter, CharacterAgeFilterAdmin)
     if app_settings.CT_CHAR_WALLET_MODULE:
         admin.site.register(models.PVEIskFilter, PVEIskFilterAdmin)
