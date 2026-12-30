@@ -1942,6 +1942,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/audit/api/corp/{corporation_id}/doctrines": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get Corporation Doctrine Matrix */
+    get: operations["corptools_api_corporation_doctrines_get_corporation_doctrine_matrix"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/audit/api/extras/fit2skills/{fit_id}": {
     parameters: {
       query?: never;
@@ -3636,6 +3653,55 @@ export interface components {
       /** Mining Ice */
       mining_ice?: number | null;
     };
+    /** CorpDoctrineMatrix */
+    CorpDoctrineMatrix: {
+      corporation: components["schemas"]["Corporation"];
+      /** Doctrines */
+      doctrines: string[];
+      /** Members */
+      members: components["schemas"]["DoctrineMatrixMember"][];
+    };
+    /** DoctrineMatrixCell */
+    DoctrineMatrixCell: {
+      /** Character Id */
+      character_id: number;
+      /** Skill Reqs */
+      skill_reqs: {
+        [key: string]: number | components["schemas"]["DoctrineMeta"];
+      };
+      /** Skills */
+      skills: {
+        [key: string]: components["schemas"]["DoctrineMatrixSkill"];
+      };
+      /** Queue */
+      queue: {
+        [key: string]: number;
+      };
+    };
+    /** DoctrineMatrixMember */
+    DoctrineMatrixMember: {
+      character: components["schemas"]["Character"];
+      /** Characters */
+      characters: components["schemas"]["Character"][];
+      /** Doctrines */
+      doctrines: {
+        [key: string]: components["schemas"]["DoctrineMatrixCell"];
+      };
+    };
+    /** DoctrineMatrixSkill */
+    DoctrineMatrixSkill: {
+      /** Active Level */
+      active_level: number;
+      /** Trained Level */
+      trained_level: number;
+    };
+    /** DoctrineMeta */
+    DoctrineMeta: {
+      /** Total Sp */
+      total_sp: number;
+      /** Trained Sp */
+      trained_sp: number;
+    };
     /** CharacterSkillCheck */
     CharacterSkillCheck: {
       /** Character Id */
@@ -3656,13 +3722,6 @@ export interface components {
           [key: string]: number | components["schemas"]["DoctrineMeta"];
         };
       };
-    };
-    /** DoctrineMeta */
-    DoctrineMeta: {
-      /** Total Sp */
-      total_sp: number;
-      /** Trained Sp */
-      trained_sp: number;
     };
     /** FitCheck */
     FitCheck: {
@@ -7262,6 +7321,37 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["MiningLedger"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": string;
+        };
+      };
+    };
+  };
+  corptools_api_corporation_doctrines_get_corporation_doctrine_matrix: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        corporation_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CorpDoctrineMatrix"];
         };
       };
       /** @description Forbidden */

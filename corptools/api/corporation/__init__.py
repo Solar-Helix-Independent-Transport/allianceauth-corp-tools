@@ -2,6 +2,7 @@ from .activity_map import CorpActivityMapApiEndpoints
 from .assets import AssetsApiEndpoints
 from .at_a_glance import CorpGlanceApiEndpoints
 from .dashboards import DashboardApiEndpoints
+from .doctrines import DoctrineMatrixApiEndpoints
 from .finances import FinancesApiEndpoints
 from .list import ListApiEndpoints
 from .mining import MiningApiEndpoints
@@ -21,3 +22,4 @@ def setup(api):
     SovereigntyApiEndpoints(api)
     CorpGlanceApiEndpoints(api)
     MiningApiEndpoints(api)
+    DoctrineMatrixApiEndpoints(api)

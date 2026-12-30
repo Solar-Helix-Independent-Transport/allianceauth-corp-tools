@@ -386,3 +386,7 @@ export async function loadRefTypes() {
 export async function LoadAgregatedMining(corporation_id: number) {
   return getCorporationEndpoint("/audit/api/corporation/{corporation_id}/mining", corporation_id);
 }
+
+export async function loadDoctrineMatrix(corporation_id: number) {
+  return getCorporationEndpoint("/audit/api/corp/{corporation_id}/doctrines", corporation_id);
+}

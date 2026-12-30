@@ -919,6 +919,41 @@ class CharacterSkillCheck(Schema):
     doctrines: Dict[str, Dict[str, Union[int, DoctrineMeta]]]
 
 
+# Corporation doctrine matrix - per member, the best of their characters
+# for each doctrine (corp/{corporation_id}/doctrines)
+
+class DoctrineMatrixSkill(Schema):
+    active_level: int
+    trained_level: int
+
+
+class DoctrineMatrixCell(Schema):
+    # the member's character that is closest to flying the doctrine
+    character_id: int
+    # "_meta" SP totals, plus each skill still missing (skill name -> level)
+    skill_reqs: Dict[str, Union[int, DoctrineMeta]]
+    # the character's levels of the missing skills only
+    skills: Dict[str, DoctrineMatrixSkill]
+    # skill name -> the level the queue ends on, missing skills only
+    queue: Dict[str, int]
+
+
+class DoctrineMatrixMember(Schema):
+    # the member's main character
+    character: Character
+    # the member's characters the caller can see
+    characters: List[Character]
+    # by doctrine name; a doctrine is left out if no character has skills
+    doctrines: Dict[str, DoctrineMatrixCell]
+
+
+class CorpDoctrineMatrix(Schema):
+    corporation: Corporation
+    # doctrine names shown on audit, in display order
+    doctrines: List[str]
+    members: List[DoctrineMatrixMember]
+
+
 class FitSkill(Schema):
     # skill type id - a float, from SDE dogma
     s: Union[int, float]

@@ -53,6 +53,7 @@ const CorporationAssets = lazy(() => import("./Pages/Corp/AssetsList"));
 const CorporationWallets = lazy(() => import("./Pages/Corp/Wallet"));
 const CorporationPocos = lazy(() => import("./Pages/Corp/Pocos"));
 const CorporationStatus = lazy(() => import("./Pages/Corp/Status"));
+const CorporationDoctrineMatrix = lazy(() => import("./Pages/Corp/DoctrineMatrix"));
 const CorporationStarbases = lazy(() => import("./Pages/Corp/Starbases"));
 const CorporationMiningLedger = lazy(() => import("./Pages/Corp/MiningLedger"));
 const CorporationSovereigntyHubs = lazy(() => import("./Pages/Corp/SovereigntyHubs"));
@@ -163,6 +164,7 @@ function App() {
                   <Route path="assetgroup" element={<CorporationAssetGroups />} />
                   <Route path="assetlist" element={<CorporationAssets />} />
                   <Route path="activitymap" element={<CorporationActivityMap />} />
+                  <Route path="doctrines" element={<CorporationDoctrineMatrix />} />
                   <Route path="pocos" element={<CorporationPocos />} />
                   <Route path="starbases" element={<CorporationStarbases />} />
                   <Route path="bridges" element={<Bridges />} />

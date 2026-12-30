@@ -254,6 +254,15 @@ class MenuApiEndpoints:
             if has_activity_map:
                 _dashboards["links"].append(
                     {"name": _("Activity Map"), "link": "activitymap"})
+            # Member skills are character data: the corp-manager tier opens
+            # the page, the HR perms decide which members it lists.
+            if manager_tier and (
+                user.is_superuser or any(
+                    user.has_perm(f"corptools.{p}") for p in (
+                        "corp_hr", "alliance_hr", "state_hr",
+                        "guest_hr", "global_hr"))):
+                _dashboards["links"].append(
+                    {"name": _("Doctrine Matrix"), "link": "doctrines"})
 
             out = []
 
