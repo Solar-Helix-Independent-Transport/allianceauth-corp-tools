@@ -166,8 +166,12 @@ class CorporationWalletJournalEntryAdmin(admin.ModelAdmin):
 
 @admin.register(models.SkillList)
 class SkillListAdmin(admin.ModelAdmin):
-    list_display = ['order_weight', 'name', 'last_update']
-    search_fields = ['name', 'skill_list', ]
+    list_display = [
+        'name',
+        'order_weight',
+        'last_update',
+    ]
+    search_fields = ['name', 'skill_list',]
 
 
 @admin.register(models.MapJumpBridge)
@@ -203,7 +207,7 @@ class AssetsFilterForm(forms.ModelForm):
         fields = "__all__"
 
 
-class assetFilterAdmin(ScopedFilterAdmin):
+class AssetFilterAdmin(ScopedFilterAdmin):
     form = AssetsFilterForm
     list_display = ['__str__', '_types', '_groups', '_cats',
                     '_systems', '_constellations', '_regions', '_flags',
@@ -579,7 +583,7 @@ if apps.is_installed('securegroups'):
     if app_settings.CT_CHAR_WALLET_MODULE:
         admin.site.register(models.PVEIskFilter, PVEIskFilterAdmin)
     if app_settings.CT_CHAR_ASSETS_MODULE:
-        admin.site.register(models.AssetsFilter, assetFilterAdmin)
+        admin.site.register(models.AssetsFilter, AssetFilterAdmin)
     if app_settings.CT_CHAR_MINING_MODULE:
         admin.site.register(models.MiningFilter, MiningFilterAdmin)
     if app_settings.CT_CHAR_LOCATIONS_MODULE:
